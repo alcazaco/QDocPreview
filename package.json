@@ -1,0 +1,300 @@
+{
+  "name": "qdocpreview",
+  "displayName": "QDocPreview",
+  "description": "Live preview for QDoc documentation in .qdoc files and QDoc comments in C++/QML sources.",
+  "version": "0.9.5",
+  "publisher": "AlexeiCazacov",
+  "author": "Alexei Cazacov",
+  "license": "BSD-2-Clause",
+  "icon": "images/icon.png",
+  "galleryBanner": {
+    "color": "#222840",
+    "theme": "dark"
+  },
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Visualization"
+  ],
+  "keywords": [
+    "qdoc",
+    "qt",
+    "documentation",
+    "preview"
+  ],
+  "main": "./src/extension.js",
+  "extensionKind": [
+    "workspace"
+  ],
+  "activationEvents": [
+    "workspaceContains:**/*.qdocconf",
+    "onLanguage:qdoc"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "qdoc",
+        "aliases": [
+          "QDoc",
+          "qdoc"
+        ],
+        "extensions": [
+          ".qdoc",
+          ".qdocinc"
+        ],
+        "configuration": "./language-configuration.json"
+      },
+      {
+        "id": "qdocconf",
+        "aliases": [
+          "QDoc configuration"
+        ],
+        "extensions": [
+          ".qdocconf"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "qdoc",
+        "scopeName": "source.qdoc",
+        "path": "./syntaxes/qdoc.tmLanguage.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "qdocPreview.showPreviewToSide",
+        "title": "QDocPreview: Open Preview to the Side",
+        "icon": "$(open-preview)"
+      },
+      {
+        "command": "qdocPreview.showPreview",
+        "title": "QDocPreview: Open Preview"
+      },
+      {
+        "command": "qdocPreview.refresh",
+        "title": "QDocPreview: Refresh Preview"
+      },
+      {
+        "command": "qdocPreview.rescanConfigurations",
+        "title": "QDocPreview: Rescan .qdocconf Files"
+      },
+      {
+        "command": "qdocPreview.showActiveConfiguration",
+        "title": "QDocPreview: Show Configuration Used for This File"
+      },
+      {
+        "command": "qdocPreview.lintWorkspaceFolder",
+        "title": "QDocPreview: Lint All QDoc Comments in Folder"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "qdocPreview.showPreviewToSide",
+          "when": "qdocPreview.canPreview",
+          "group": "navigation"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "qdocPreview.showPreviewToSide",
+          "when": "qdocPreview.canPreview"
+        },
+        {
+          "command": "qdocPreview.showPreview",
+          "when": "qdocPreview.canPreview"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "qdocPreview.showPreviewToSide",
+        "key": "ctrl+k v",
+        "mac": "cmd+k v",
+        "when": "qdocPreview.canPreview"
+      }
+    ],
+    "configuration": {
+      "title": "QDocPreview",
+      "properties": {
+        "qdocPreview.altText.display": {
+          "type": "string",
+          "enum": [
+            "caption",
+            "hover",
+            "hidden"
+          ],
+          "default": "caption",
+          "enumDescriptions": [
+            "Show the description as a visible line under the image.",
+            "Show the description only as a tooltip when the pointer rests on the image.",
+            "Do not show the description. It is still written to the img alt attribute."
+          ],
+          "markdownDescription": "How `\\image` alt text is shown in the preview. The `alt` attribute is always written regardless, since that is what screen readers use; this only controls whether a sighted reader sees the description too."
+        },
+        "qdocPreview.configVars": {
+          "type": "object",
+          "default": {
+            "BUILDDIR": "",
+            "QDOC_PROJECT_ROOT": "",
+            "QT_VERSION": "",
+            "QT_VER": "",
+            "QT_VERSION_TAG": "",
+            "QT_SUPPORTED_MIN_MACOS_SDK_VERSION": "",
+            "QT_SUPPORTED_MIN_MACOS_XCODE_VERSION": "",
+            "QT_SUPPORTED_MIN_MACOS_VERSION": "",
+            "QT_SUPPORTED_MAX_MACOS_VERSION_TESTED": "",
+            "QT_SUPPORTED_MIN_IOS_SDK_VERSION": "",
+            "QT_SUPPORTED_MIN_IOS_XCODE_VERSION": "",
+            "QT_SUPPORTED_MIN_IOS_VERSION": "",
+            "QT_SUPPORTED_MAX_IOS_VERSION_TESTED": "",
+            "QT_SUPPORTED_MIN_VISIONOS_SDK_VERSION": "",
+            "QT_SUPPORTED_MIN_VISIONOS_XCODE_VERSION": "",
+            "QT_SUPPORTED_MIN_VISIONOS_VERSION": "",
+            "QT_SUPPORTED_MAX_VISIONOS_VERSION_TESTED": ""
+          },
+          "markdownDescription": "Variables substituted in `.qdocconf` files, for values the Qt build system\nnormally supplies and a preview cannot know.\n\nThe listed variables are the ones Qt's own configurations reference. They\ndefault to empty, which renders as nothing and is reported as nothing — fill\none in to see its real value. `QT_VER` and `QT_VERSION_TAG` are derived from\n`QT_VERSION` when only that is given.\n\n`QT_INSTALL_DOCS` belongs in `qdocPreview.qtInstallDocs` instead, since it\ndecides whether Qt's global macros load at all.",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "qdocPreview.diagnostics.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Report QDoc problems in the Problems panel and mark them in the preview."
+        },
+        "qdocPreview.diagnostics.rules": {
+          "type": "object",
+          "default": {},
+          "markdownDescription": "Level for each linting rule, overriding its default. Set a rule to `off` to silence it.\n\nLevels: `error`, `warning`, `info`, `hint`, `off`.\n\nRules, grouped by the level they use unless you change it:\n\n**error**\n\n- `unterminated-block` — A missing '}', ']', \\endcode, \\endlist or other terminator\n\n**warning**\n\n- `unknown-command` — A command or macro QDoc does not know, usually a typo such as \\macOS\n- `misplaced-command` — \\li outside a list or table, a stray \\end…, \\target outside a table cell\n- `invalid-argument` — A command argument QDoc cannot use, or a required one that is missing\n- `list-style` — An unrecognised \\list style hint\n- `sa-missing-comma` — \\sa entries must be separated by commas\n- `duplicate-target` — The same \\target or \\keyword name twice, making one unreachable\n- `macro-arguments` — A macro invoked with too few arguments, or one with no definition\n- `code-language` — A \\code language not listed in codelanguages\n- `no-such-parameter` — \\a naming something absent from the signature. Only checked on simple signatures\n- `missing-image` — An \\image not found in imagedirs\n- `missing-snippet` — A \\snippet whose file or marker does not exist\n- `missing-include` — An \\include target that cannot be found\n- `missing-alt-text` — An \\image with no textual description\n- `quote-command` — A \\printto or \\skipto that matched nothing\n- `config-syntax` — A problem reading the .qdocconf: bad include(), missing =, unterminated string\n- `config-missing-path` — A directory named by the .qdocconf that does not exist\n\n**info**\n\n- `deprecated-command` — A command QDoc still accepts but advises replacing, such as \\bold or \\i\n- `brief-punctuation` — A \\brief that does not end with a full stop. QDoc reports this as a warning and appends one; it is very common in Qt, so it starts quieter here\n- `missing-topic-command` — A .qdoc comment documenting nothing, with no \\class, \\page or similar\n- `redundant-sa-self` — \\sa pointing at the thing being documented. Cannot tell overloads apart without QDoc's node tree, so it starts quieter\n- `config-undefined-variable` — A $variable the .qdocconf expands but nothing defines. The build passes several of these in, so this is usually a preview limitation rather than a fault in the documentation; set them under qdocPreview.configVars\n\n**hint**\n\n- `sa-trailing-punctuation` — A full stop or semicolon closing a \\sa list. QDoc drops it and then reports a missing comma, which points at the wrong fix\n- `sa-empty` — \\sa naming no targets at all, which renders nothing\n\n**off by default**\n\n- `expanded-text` — Problems inside text pulled in by a macro or \\include. Not written in this file, so off by default\n\nExample:\n\n```json\n{\n  \"brief-punctuation\": \"warning\",\n  \"sa-missing-comma\": \"off\"\n}\n```",
+          "additionalProperties": {
+            "type": "string",
+            "enum": [
+              "off",
+              "hint",
+              "info",
+              "warning",
+              "error"
+            ]
+          },
+          "propertyNames": {
+            "enum": [
+              "unknown-command",
+              "deprecated-command",
+              "unterminated-block",
+              "misplaced-command",
+              "invalid-argument",
+              "list-style",
+              "sa-missing-comma",
+              "sa-trailing-punctuation",
+              "sa-empty",
+              "duplicate-target",
+              "macro-arguments",
+              "code-language",
+              "brief-punctuation",
+              "missing-topic-command",
+              "no-such-parameter",
+              "redundant-sa-self",
+              "expanded-text",
+              "missing-image",
+              "missing-snippet",
+              "missing-include",
+              "missing-alt-text",
+              "quote-command",
+              "config-syntax",
+              "config-missing-path",
+              "config-undefined-variable"
+            ]
+          }
+        },
+        "qdocPreview.diagnostics.suppressedByConfig": {
+          "type": "string",
+          "enum": [
+            "downgrade",
+            "show",
+            "hide"
+          ],
+          "default": "downgrade",
+          "enumDescriptions": [
+            "Report one level quieter and note that the build silences it.",
+            "Report at the rule's configured level, as if it were not silenced.",
+            "Do not report it at all, matching what the documentation build prints."
+          ],
+          "markdownDescription": "What to do with a warning the `.qdocconf` silences through its `spurious` variable. Qt's `disabledwarnings.qdocconf` silences several, including `Missing comma` and `Redundant link to self`. They are still worth seeing while writing, so by default they are reported quietly and labelled rather than hidden."
+        },
+        "qdocPreview.excludeGlobs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "**/node_modules/**",
+            "**/.git/**",
+            "**/build*/**",
+            "**/_build/**"
+          ],
+          "description": "Glob patterns skipped when scanning for .qdocconf files."
+        },
+        "qdocPreview.includeInternal": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Render documentation blocks marked `\\internal`. QDoc itself omits them unless run with `--showinternal`, but they are usually worth seeing while editing."
+        },
+        "qdocPreview.maxConfigFiles": {
+          "type": "number",
+          "default": 4000,
+          "description": "Upper bound on the number of .qdocconf files collected during a scan."
+        },
+        "qdocPreview.qtInstallDocs": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Value substituted for `$QT_INSTALL_DOCS` when resolving `include()` directives in `.qdocconf` files. Qt's global macro definitions live here (`global/macros.qdocconf`), so setting this makes macros such as `\\macos` and `\\QtVersion` expand correctly. Example: `/Users/me/Qt/6.12.0/macos/doc`."
+        },
+        "qdocPreview.roots": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "markdownDescription": "Folders in which QDocPreview is active. Entries may be absolute paths, paths relative to a workspace folder, or globs (for example `qtbase/**`). When empty, QDocPreview activates in any workspace folder that contains at least one `.qdocconf` file."
+        },
+        "qdocPreview.scrollSync": {
+          "type": "boolean",
+          "default": true,
+          "description": "Scroll the preview to follow the cursor position in the editor."
+        },
+        "qdocPreview.showTopicHeaders": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Synthesize a page header for topic commands, so `\\class QFoo` renders as a \"QFoo Class\" heading followed by its `\\brief`."
+        },
+        "qdocPreview.showUnsupported": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Show an inline placeholder for constructs the preview cannot resolve, such as `\\generatelist` or automatically generated member lists."
+        },
+        "qdocPreview.updateDelay": {
+          "type": "number",
+          "default": 300,
+          "description": "Milliseconds to wait after the last keystroke before re-rendering the preview."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "test": "node test/run-tests.js",
+    "package": "node tools/package-vsix.js"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/alcazaco/QDocPreviewer.git"
+  },
+  "bugs": {
+    "url": "https://github.com/alcazaco/QDocPreviewer/issues"
+  },
+  "homepage": "https://github.com/alcazaco/QDocPreviewer#readme"
+}

@@ -1,0 +1,27 @@
+# Read by tools/package-vsix.js. What ships is package.json, README.md,
+# CHANGELOG.md (the Marketplace renders both), the icon, the two screenshots the
+# README shows, and the code: src/, media/, syntaxes/, language-configuration.json.
+#
+# Everything below is either development-only or nobody's business but ours. The
+# check that this list is right is `test/harness/activate.js --vsix`, which
+# activates the extension out of a freshly built archive.
+.vscode/**
+.claude/**
+.git/**
+.gitignore
+test/**
+*.vsix
+Releases/**
+.preview-check/**
+tools/**
+.vscodeignore
+
+# Contributor documentation. DEVELOPMENT.md and docs/ are 65 KB of internals that
+# say nothing to someone installing the extension; CHANGELOG.md stays, because the
+# Marketplace gives it a tab. LICENSE is deliberately not listed here — it ships.
+DEVELOPMENT.md
+docs/**
+CONTRIBUTING.md
+
+# The vector original of the icon; package.json points at the .png.
+images/*.svg

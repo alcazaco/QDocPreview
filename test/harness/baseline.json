@@ -1,0 +1,66 @@
+{
+  "modules": {
+    "qtbase/doc/global": {
+      "files": 3,
+      "documented": 3,
+      "warnings": 0
+    },
+    "qtbase/src/corelib": {
+      "files": 17,
+      "documented": 17,
+      "warnings": 9
+    },
+    "qtbase/src/gui": {
+      "files": 15,
+      "documented": 15,
+      "warnings": 8
+    },
+    "qtbase/src/widgets": {
+      "files": 13,
+      "documented": 13,
+      "warnings": 1
+    },
+    "qtdeclarative/src/quick": {
+      "files": 26,
+      "documented": 26,
+      "warnings": 4
+    },
+    "qtdeclarative/src/qml": {
+      "files": 34,
+      "documented": 34,
+      "warnings": 6
+    },
+    "qtdoc/doc/src": {
+      "files": 16,
+      "documented": 16,
+      "warnings": 12
+    },
+    "qttools/src/qdoc/qdoc/doc": {
+      "files": 12,
+      "documented": 12,
+      "warnings": 2
+    }
+  },
+  "warnings": {
+    "Missing comma in '\\sa'": 10,
+    "A trailing '.' is not needed in '\\sa'": 5,
+    "Unknown command '\\p'": 3,
+    "Unknown macro 'macOS'": 3,
+    "Unknown command '\\short'": 2,
+    "Unknown macro 'OpenSSL'": 2,
+    "Unknown macro 'QDir'": 2,
+    "Unknown macro 'QtAndroidExtras'": 2,
+    "Unknown macro 'WebEngine'": 2,
+    "A trailing ';' is not needed in '\\sa'": 1,
+    "Missing '}'": 1,
+    "Unknown macro 'QtAndroid'": 1,
+    "Unknown macro 'QtNetwork'": 1,
+    "Unknown macro 'QtWebEngine'": 1,
+    "Unknown macro 'SecureTransport'": 1,
+    "Unknown macro 'cppObject'": 1,
+    "Unknown macro 'dateTime'": 1,
+    "Unknown macro 'fontData'": 1,
+    "Unknown macro 'macOs'": 1,
+    "Unknown macro 'removeLast'": 1
+  }
+}

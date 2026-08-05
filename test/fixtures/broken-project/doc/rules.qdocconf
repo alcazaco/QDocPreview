@@ -1,0 +1,6 @@
+project = RuleTest
+sourcedirs += ../src
+imagedirs += images
+exampledirs += ../snippets
+imagedirs += no-such-dir
+spurious += "Missing comma in .*" "Redundant link to self in .*"

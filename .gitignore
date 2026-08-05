@@ -1,0 +1,10 @@
+*.vsix
+.DS_Store
+node_modules/
+.vscode/
+Releases/
+
+# Local development notes — not part of the public repo
+DEVELOPMENT.md
+docs/
+.claude/

@@ -1,0 +1,641 @@
+/*
+ * QDocPreview stylesheet.
+ *
+ * Everything is expressed in VS Code theme variables so the preview follows the
+ * editor's colour theme and font settings, the way the built-in Markdown preview
+ * does. No fixed colours: a light theme and a high-contrast dark theme both work.
+ */
+
+:root {
+    --qdoc-border: var(--vscode-panel-border, rgba(128, 128, 128, 0.35));
+    --qdoc-muted: var(--vscode-descriptionForeground, #8b8b8b);
+    --qdoc-code-bg: var(--vscode-textCodeBlock-background, rgba(128, 128, 128, 0.1));
+    --qdoc-accent: var(--vscode-textLink-foreground, #3794ff);
+}
+
+body {
+    margin: 0;
+    padding: 0;
+    font-family: var(--vscode-font-family);
+    font-size: var(--vscode-font-size, 13px);
+    line-height: 1.6;
+    color: var(--vscode-foreground);
+    background: var(--vscode-editor-background);
+}
+
+.qdoc-root {
+    max-width: 56rem;
+    margin: 0 auto;
+    padding: 0 1.6rem 4rem;
+}
+
+/* ------------------------------------------------------------------ status */
+
+.qdoc-status {
+    position: sticky;
+    top: 0;
+    z-index: 10;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem 1rem;
+    align-items: baseline;
+    padding: 0.5rem 0;
+    margin-bottom: 1.2rem;
+    border-bottom: 1px solid var(--qdoc-border);
+    background: var(--vscode-editor-background);
+    font-size: 0.85em;
+    color: var(--qdoc-muted);
+}
+
+.qdoc-status code {
+    background: none;
+    padding: 0;
+    color: var(--vscode-foreground);
+}
+
+.qdoc-status-warn {
+    color: var(--vscode-editorWarning-foreground, #cca700);
+}
+
+.qdoc-status-detail {
+    flex-basis: 100%;
+}
+
+.qdoc-status-detail summary {
+    cursor: pointer;
+    color: var(--vscode-editorWarning-foreground, #cca700);
+}
+
+.qdoc-status-where {
+    font-family: var(--vscode-editor-font-family, monospace);
+    opacity: 0.85;
+}
+
+.qdoc-status-detail ul {
+    margin: 0.3rem 0 0.6rem;
+    padding-left: 1.4rem;
+}
+
+/* ------------------------------------------------------------------- blocks */
+
+.qdoc-block {
+    scroll-margin-top: 3.5rem;
+    /* The marker's space is reserved on every block, and pulled back out again
+       with the negative margin, so text keeps its position as focus moves. */
+    border-left: 2px solid transparent;
+    padding-left: 5px;
+    margin-left: -7px;
+}
+
+/* Marks the comment the cursor sits in. */
+.qdoc-block.is-current {
+    border-left-color: var(--qdoc-accent);
+}
+
+.qdoc-block-separator {
+    border: none;
+    border-top: 1px dashed var(--qdoc-border);
+    margin: 2.4rem 0;
+}
+
+/* ------------------------------------------------------------------ headings */
+
+.qdoc-title {
+    font-size: 1.9em;
+    font-weight: 600;
+    margin: 0.2em 0 0.3em;
+    line-height: 1.25;
+}
+
+.qdoc-subtitle {
+    font-size: 1.1em;
+    color: var(--qdoc-muted);
+    margin: -0.2em 0 0.8em;
+}
+
+.qdoc-signature,
+.qdoc-member {
+    font-size: 1.15em;
+    font-weight: 600;
+    margin: 0.4em 0 0.2em;
+    padding-bottom: 0.3em;
+    border-bottom: 1px solid var(--qdoc-border);
+}
+
+.qdoc-signature code,
+.qdoc-member code {
+    font-family: var(--vscode-editor-font-family, monospace);
+    background: none;
+    padding: 0;
+    font-size: 0.95em;
+}
+
+.qdoc-signature-inferred code {
+    /* The signature was read off the following source line, not from a topic
+       command, so it is shown a little more quietly. */
+    opacity: 0.85;
+}
+
+.qdoc-member .qdoc-type {
+    /* The property's type, shown after its name as the published docs do. */
+    color: var(--vscode-symbolIcon-typeParameterForeground, var(--qdoc-accent));
+}
+
+.qdoc-type-sep {
+    color: var(--qdoc-muted);
+    font-weight: 400;
+}
+
+.qdoc-kind,
+.qdoc-kind-inline {
+    font-size: 0.75em;
+    font-weight: 400;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--qdoc-muted);
+}
+
+.qdoc-kind {
+    margin: 0 0 0.6em;
+}
+
+.qdoc-topicline {
+    font-size: 0.85em;
+    color: var(--qdoc-muted);
+    margin: 0 0 1em;
+}
+
+.qdoc-cmd {
+    font-family: var(--vscode-editor-font-family, monospace);
+}
+
+h2.qdoc-section,
+h3.qdoc-section,
+h4.qdoc-section,
+h5.qdoc-section {
+    font-weight: 600;
+    line-height: 1.3;
+    margin: 1.8em 0 0.5em;
+}
+
+h2.qdoc-section { font-size: 1.45em; }
+h3.qdoc-section { font-size: 1.2em; }
+h4.qdoc-section { font-size: 1.05em; }
+h5.qdoc-section { font-size: 1em; }
+
+/* ------------------------------------------------------------------- badges */
+
+.qdoc-badges {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+    margin: 0.2em 0 1em;
+}
+
+.qdoc-badge {
+    display: inline-block;
+    padding: 0.1em 0.5em;
+    border: 1px solid var(--qdoc-border);
+    border-radius: 3px;
+    font-size: 0.78em;
+    color: var(--qdoc-muted);
+    background: var(--qdoc-code-bg);
+    white-space: nowrap;
+}
+
+.qdoc-badge-internal,
+.qdoc-badge-deprecated {
+    color: var(--vscode-editorWarning-foreground, #cca700);
+    border-color: currentColor;
+}
+
+.qdoc-badge-header {
+    font-family: var(--vscode-editor-font-family, monospace);
+}
+
+.qdoc-brief {
+    font-size: 1.05em;
+    margin: 0 0 1.2em;
+}
+
+/* -------------------------------------------------------------------- text */
+
+p {
+    margin: 0.8em 0;
+}
+
+a.qdoc-link {
+    color: var(--qdoc-accent);
+    text-decoration: none;
+    /* Links are inert in the preview: resolving a QDoc target needs the whole
+       project's node tree, so the underline is dotted as a reminder. */
+    border-bottom: 1px dotted currentColor;
+    cursor: help;
+}
+
+a.qdoc-link:hover {
+    text-decoration: none;
+    border-bottom-style: solid;
+}
+
+a.qdoc-link-resolved {
+    /* This target is on the page, so the link really does go somewhere. */
+    border-bottom-style: solid;
+    cursor: pointer;
+}
+
+code {
+    font-family: var(--vscode-editor-font-family, monospace);
+    font-size: 0.92em;
+    background: var(--qdoc-code-bg);
+    padding: 0.1em 0.3em;
+    border-radius: 3px;
+}
+
+.qdoc-uicontrol {
+    font-weight: 600;
+}
+
+.qdoc-parameter {
+    font-style: italic;
+}
+
+.qdoc-tm {
+    font-size: 0.7em;
+}
+
+/* -------------------------------------------------------------------- code */
+
+.qdoc-code {
+    position: relative;
+    margin: 1em 0;
+    background: var(--qdoc-code-bg);
+    border: 1px solid var(--qdoc-border);
+    border-radius: 4px;
+    overflow: hidden;
+}
+
+.qdoc-code pre {
+    margin: 0;
+    padding: 0.8rem 1rem;
+    overflow-x: auto;
+    font-family: var(--vscode-editor-font-family, monospace);
+    font-size: var(--vscode-editor-font-size, 12px);
+    line-height: 1.5;
+    tab-size: 4;
+}
+
+.qdoc-code code {
+    background: none;
+    padding: 0;
+    font-size: inherit;
+}
+
+.qdoc-badcode {
+    border-color: var(--vscode-editorError-foreground, #f14c4c);
+}
+
+.qdoc-code-label {
+    position: absolute;
+    top: 0;
+    right: 0;
+    padding: 0.05em 0.5em;
+    font-size: 0.72em;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--vscode-editorError-foreground, #f14c4c);
+}
+
+.qdoc-code-source {
+    font-size: 0.75em;
+    color: var(--qdoc-muted);
+    font-family: var(--vscode-editor-font-family, monospace);
+    margin: 1em 0 -0.8em;
+}
+
+.hl-keyword { color: var(--vscode-symbolIcon-keywordForeground, #569cd6); }
+.hl-string  { color: var(--vscode-debugTokenExpression-string, #ce9178); }
+.hl-comment { color: var(--vscode-descriptionForeground, #6a9955); font-style: italic; }
+.hl-number  { color: var(--vscode-debugTokenExpression-number, #b5cea8); }
+
+/* ------------------------------------------------------------------- lists */
+
+ul, ol {
+    margin: 0.8em 0;
+    padding-left: 1.8rem;
+}
+
+li {
+    margin: 0.3em 0;
+}
+
+li > p:first-child { margin-top: 0; }
+li > p:last-child { margin-bottom: 0; }
+
+dt {
+    font-weight: 600;
+    margin-top: 0.6em;
+}
+
+dd {
+    margin: 0 0 0.4em 1.6rem;
+}
+
+/* ------------------------------------------------------------------ tables */
+
+table.qdoc-table {
+    border-collapse: collapse;
+    margin: 1.2em 0;
+    width: 100%;
+    font-size: 0.95em;
+}
+
+table.qdoc-table caption {
+    caption-side: top;
+    text-align: left;
+    font-weight: 600;
+    padding-bottom: 0.4em;
+}
+
+table.qdoc-table th,
+table.qdoc-table td {
+    border: 1px solid var(--qdoc-border);
+    padding: 0.4em 0.7em;
+    text-align: left;
+    vertical-align: top;
+}
+
+table.qdoc-table th {
+    background: var(--qdoc-code-bg);
+    font-weight: 600;
+}
+
+.qdoc-value-name {
+    white-space: nowrap;
+}
+
+/* ------------------------------------------------------------- admonitions */
+
+.qdoc-admonition {
+    margin: 1.2em 0;
+    padding: 0.7em 1em;
+    border-left: 3px solid var(--qdoc-border);
+    background: var(--qdoc-code-bg);
+    border-radius: 0 3px 3px 0;
+}
+
+.qdoc-admonition > p:first-child { margin-top: 0; }
+.qdoc-admonition > p:last-child { margin-bottom: 0; }
+
+.qdoc-admonition-label {
+    font-weight: 600;
+}
+
+.qdoc-note { border-left-color: var(--qdoc-accent); }
+.qdoc-note .qdoc-admonition-label { color: var(--qdoc-accent); }
+
+.qdoc-warning { border-left-color: var(--vscode-editorWarning-foreground, #cca700); }
+.qdoc-warning .qdoc-admonition-label { color: var(--vscode-editorWarning-foreground, #cca700); }
+
+.qdoc-important { border-left-color: var(--vscode-editorError-foreground, #f14c4c); }
+.qdoc-important .qdoc-admonition-label { color: var(--vscode-editorError-foreground, #f14c4c); }
+
+.qdoc-quotation {
+    font-style: italic;
+}
+
+.qdoc-sidebar {
+    border: 1px solid var(--qdoc-border);
+    border-left-width: 3px;
+}
+
+.qdoc-legalese,
+.qdoc-footnote {
+    font-size: 0.9em;
+    color: var(--qdoc-muted);
+}
+
+.qdoc-details {
+    margin: 1em 0;
+    padding: 0.5em 0.8em;
+    border: 1px solid var(--qdoc-border);
+    border-radius: 3px;
+}
+
+.qdoc-details summary {
+    cursor: pointer;
+    font-weight: 600;
+}
+
+/* ------------------------------------------------------------------ images */
+
+.qdoc-figure {
+    margin: 1.4em 0;
+    text-align: center;
+}
+
+.qdoc-image,
+.qdoc-inlineimage {
+    max-width: 100%;
+    height: auto;
+}
+
+.qdoc-inlineimage {
+    vertical-align: text-bottom;
+}
+
+.qdoc-alt-missing {
+    /* An image with no description: visible, but not alarming. */
+    font-style: italic;
+    color: var(--vscode-editorWarning-foreground, #cca700);
+}
+
+.qdoc-inlineimage-wrap {
+    /* Carries the description as a tooltip, since an inline image has no caption. */
+    cursor: help;
+}
+
+.qdoc-figure figcaption,
+.qdoc-caption {
+    font-size: 0.88em;
+    color: var(--qdoc-muted);
+    margin-top: 0.5em;
+}
+
+/* `\youtube`, which is raw HTML from the configuration rather than markup the
+   renderer produced, so the class name is Qt's and not a `qdoc-` one. Its thumbnails
+   are 960 wide and would overflow a narrow preview pane. */
+.video {
+    margin: 1.4em 0;
+    text-align: center;
+}
+
+.video img,
+.video iframe {
+    max-width: 100%;
+    height: auto;
+}
+
+/* --------------------------------------------------------- markup problems */
+
+/* Markup that looks wrong, marked where it appears. A wavy underline is the
+   convention the editor already uses for the same thing. */
+.qdoc-bad {
+    text-decoration: underline wavy;
+    text-decoration-skip-ink: none;
+    text-underline-offset: 2px;
+    cursor: help;
+    font-family: var(--vscode-editor-font-family, monospace);
+    font-size: 0.92em;
+}
+
+.qdoc-bad-warning {
+    text-decoration-color: var(--vscode-editorWarning-foreground, #cca700);
+}
+
+.qdoc-bad-error {
+    text-decoration-color: var(--vscode-editorError-foreground, #f14c4c);
+}
+
+.qdoc-bad-block {
+    margin: 0.8em 0;
+    padding: 0.4em 0.7em;
+    border-left: 3px solid var(--vscode-editorWarning-foreground, #cca700);
+    background: var(--qdoc-code-bg);
+    border-radius: 0 3px 3px 0;
+    font-size: 0.88em;
+    text-decoration: none;
+    cursor: help;
+}
+
+.qdoc-bad-block.qdoc-bad-error {
+    border-left-color: var(--vscode-editorError-foreground, #f14c4c);
+}
+
+.qdoc-bad-block code {
+    background: none;
+    padding: 0;
+}
+
+.qdoc-bad-message {
+    color: var(--qdoc-muted);
+}
+
+/* ------------------------------------------------------------- placeholders */
+
+.qdoc-placeholder {
+    display: block;
+    margin: 1em 0;
+    padding: 0.5em 0.8em;
+    border: 1px dashed var(--qdoc-border);
+    border-radius: 3px;
+    font-size: 0.85em;
+    color: var(--qdoc-muted);
+    background: none;
+}
+
+.qdoc-placeholder code {
+    background: none;
+    padding: 0;
+    color: inherit;
+}
+
+.qdoc-placeholder-note {
+    font-style: italic;
+    opacity: 0.85;
+}
+
+.qdoc-error {
+    margin: 1em 0;
+    padding: 0.6em 0.9em;
+    border-left: 3px solid var(--vscode-editorError-foreground, #f14c4c);
+    background: var(--qdoc-code-bg);
+    color: var(--vscode-editorError-foreground, #f14c4c);
+}
+
+.qdoc-empty {
+    color: var(--qdoc-muted);
+    font-style: italic;
+}
+
+.qdoc-seealso {
+    margin-top: 1.4em;
+    font-size: 0.95em;
+}
+
+.qdoc-seealso-label {
+    font-weight: 600;
+}
+
+.qdoc-compares pre {
+    background: var(--qdoc-code-bg);
+    padding: 0.6em 0.9em;
+    border-radius: 3px;
+    overflow-x: auto;
+}
+
+.qdoc-anchor {
+    scroll-margin-top: 3.5rem;
+}
+
+hr {
+    border: none;
+    border-top: 1px solid var(--qdoc-border);
+    margin: 1.6em 0;
+}
+
+/*
+ * A `.qdocinc` fragment: `\1`..`\9` stand for arguments the including file passes,
+ * and `//! [name]` marks a part that a caller can ask for by name. Both are
+ * structure rather than content, so they stay quiet — present enough to read, not
+ * loud enough to compete with the documentation.
+ */
+/*
+ * A macro that is defined but whose value the build supplies, such as qtdoc's
+ * `\macOSMinVersion = $QT_SUPPORTED_MIN_MACOS_VERSION`. It has nothing to expand to
+ * here, and rendering nothing would look exactly like a value that is empty on
+ * purpose. The name stands in, marked as awaiting a value rather than as an error —
+ * the markup is correct, only the build's value is absent.
+ */
+.qdoc-unresolved-macro {
+    font-family: var(--vscode-editor-font-family, monospace);
+    font-size: 0.9em;
+    color: var(--vscode-descriptionForeground, #888);
+    border-bottom: 1px dotted var(--vscode-descriptionForeground, #888);
+    /* Keeps it legible on a dark theme, where a dotted rule alone disappears. */
+    background: var(--vscode-textBlockQuote-background, rgba(128, 128, 128, 0.12));
+    padding: 0 0.2em;
+    border-radius: 2px;
+    cursor: help;
+}
+
+/* Named apart from `.qdoc-parameter`, which is already what `\a` renders as. */
+.qdoc-include-argument {
+    font-family: var(--vscode-editor-font-family, monospace);
+    font-size: 0.9em;
+    padding: 0 0.3em;
+    border: 1px dashed var(--vscode-editorWidget-border, rgba(128, 128, 128, 0.5));
+    border-radius: 3px;
+    opacity: 0.85;
+}
+
+.qdoc-section-marker {
+    display: flex;
+    align-items: center;
+    gap: 0.6em;
+    margin: 1.1em 0 0.6em;
+    opacity: 0.6;
+    font-size: 0.85em;
+}
+
+.qdoc-section-marker::after {
+    content: "";
+    flex: 1;
+    border-top: 1px dashed var(--vscode-editorWidget-border, rgba(128, 128, 128, 0.5));
+}
+
+.qdoc-section-marker-name {
+    font-family: var(--vscode-editor-font-family, monospace);
+    text-transform: none;
+    letter-spacing: 0.02em;
+}

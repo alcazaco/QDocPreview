@@ -1,0 +1,53 @@
+{
+    "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+    "name": "QDoc",
+    "scopeName": "source.qdoc",
+    "patterns": [
+        { "include": "#comment-block" },
+        { "include": "#code-block" },
+        { "include": "#topic-command" },
+        { "include": "#meta-command" },
+        { "include": "#block-command" },
+        { "include": "#inline-command" },
+        { "include": "#escape" }
+    ],
+    "repository": {
+        "comment-block": {
+            "name": "comment.block.qdoc",
+            "begin": "\\\\omit\\b",
+            "end": "\\\\endomit\\b",
+            "beginCaptures": { "0": { "name": "keyword.control.qdoc" } },
+            "endCaptures": { "0": { "name": "keyword.control.qdoc" } }
+        },
+        "code-block": {
+            "begin": "(\\\\(?:code|badcode|qml|cpp|cpptext))\\b",
+            "end": "\\\\end(?:code|qml|cpp|cpptext)\\b",
+            "beginCaptures": { "1": { "name": "keyword.control.qdoc" } },
+            "endCaptures": { "0": { "name": "keyword.control.qdoc" } },
+            "contentName": "markup.raw.block.qdoc"
+        },
+        "topic-command": {
+            "match": "(\\\\(?:class|struct|union|namespace|concept|enum|typealias|typedef|property|variable|fn|macro|group|module|headerfile|page|example|externalpage|qmltype|qmlclass|qmlvaluetype|qmlbasictype|qmlsignal|qmlattachedsignal|qmlmethod|qmlattachedmethod|qmlproperty|qmlattachedproperty|qmlpropertygroup|qmlenum|qmlmodule|attribution|dontdocument))\\b(.*)$",
+            "captures": {
+                "1": { "name": "entity.name.tag.qdoc" },
+                "2": { "name": "entity.name.type.qdoc" }
+            }
+        },
+        "meta-command": {
+            "match": "(\\\\(?:brief|since|inmodule|inqmlmodule|ingroup|inheaderfile|internal|deprecated|obsolete|preliminary|overload|reimp|relates|title|subtitle|nextpage|previouspage|startpage|threadsafe|reentrant|nonreentrant|abstract|qmlabstract|qmldefault|qmlreadonly|qmlrequired|qmlinherits|qmlnativetype|qmlinstantiates|qmlsingletontype|qmluncreatabletype|default|modulestate|noautolist|wrapper|meta|compares))\\b",
+                "name": "storage.modifier.qdoc"
+        },
+        "block-command": {
+            "match": "\\\\(?:list|endlist|table|endtable|header|row|li|o|value|omitvalue|section1|section2|section3|section4|endsection1|endsection2|endsection3|endsection4|note|warning|important|legalese|endlegalese|quotation|endquotation|sidebar|endsidebar|footnote|endfootnote|details|enddetails|div|enddiv|raw|endraw|if|else|endif|snippet|quotefile|quotefromfile|printline|printto|printuntil|skipline|skipto|skipuntil|dots|codeline|include|input|image|inlineimage|caption|generatelist|annotatedlist|sincelist|tableofcontents|toc|endtoc|tocentry|target|keyword|sa|hr|br|compareswith|endcompareswith)\\b",
+            "name": "keyword.control.qdoc"
+        },
+        "inline-command": {
+            "match": "\\\\(?:a|b|bold|c|e|i|tt|sub|sup|underline|uicontrol|tm|l|link|endlink|span|unicode|index|notranslate)\\b",
+            "name": "keyword.other.qdoc"
+        },
+        "escape": {
+            "match": "\\\\[\\\\{}]",
+            "name": "constant.character.escape.qdoc"
+        }
+    }
+}
