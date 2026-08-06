@@ -38,6 +38,8 @@ function escapeAttr(text) {
  *   inside raw HTML, which names a file in QDoc's output directory rather than one
  *   in `imagedirs`
  * @property {string[]} exampleDirs directories searched for snippets
+ * @property {Map<string, string|null>} [fileSearchCache] remembers basename
+ *   lookups across renders; lives on the resolver's config entry
  * @property {boolean} showUnsupported
  * @property {boolean} showTopicHeaders
  * @property {string} [configLabel] name of the qdocconf in effect
@@ -610,7 +612,12 @@ class Renderer {
      * made once per session and reason.
      */
     resolveQuotePart(node) {
-        const result = resolveQuote(node, this.ctx.exampleDirs || [], this.quoteSegments);
+        const result = resolveQuote(
+            node,
+            this.ctx.exampleDirs || [],
+            this.quoteSegments,
+            this.ctx.fileSearchCache
+        );
         if (result.ok) return result;
 
         const seen = node.session ? this.reportedQuoteFailures : null;

@@ -362,7 +362,7 @@ function runQuoteSteps(text, steps) {
  * @param {string[]} searchDirs absolute directories to search
  * @returns {string|null}
  */
-function findQuoteFile(name, searchDirs) {
+function findQuoteFile(name, searchDirs, fileSearchCache) {
     if (!name) return null;
     if (path.isAbsolute(name)) {
         return existsFile(name) ? name : null;
@@ -372,10 +372,21 @@ function findQuoteFile(name, searchDirs) {
         if (existsFile(candidate)) return candidate;
     }
     // Fall back to matching on the basename, which handles documentation that
-    // writes a longer path than the configured directory root.
+    // writes a longer path than the configured directory root. One budget spans
+    // all the roots, so a page of unresolvable names costs a bounded walk, and
+    // the cache remembers failures too — those are the expensive case.
     const base = path.basename(name);
+    const budget = { dirs: 2000 };
     for (const dir of searchDirs) {
-        const found = findByBasename(dir, base, 3);
+        const key = `${dir}\u0000${base}`;
+        if (fileSearchCache && fileSearchCache.has(key)) {
+            const hit = fileSearchCache.get(key);
+            if (hit) return hit;
+            continue;
+        }
+        const found = findByBasename(dir, base, 3, budget);
+        // A miss with the budget exhausted is not a real answer; do not keep it.
+        if (fileSearchCache && (found || budget.dirs > 0)) fileSearchCache.set(key, found);
         if (found) return found;
     }
     return null;
@@ -474,9 +485,15 @@ function findRawImageFile(src, searchDirs, extraImageFiles) {
  */
 function findExampleImageDirs(exampleDirs, maxDepth = 8) {
     const found = [];
+    // Depth alone does not bound the walk: breadth is open-ended, and on
+    // Windows a handful of junctions turns the tree into a graph that a depth
+    // limit re-walks polynomially. The budget makes the worst case a truncated
+    // result instead of a frozen extension host; the largest legitimate walk
+    // measured (a whole qtbase checkout) stays well inside it.
+    const budget = { dirs: 25000 };
 
     const scan = (dir, depth) => {
-        if (depth < 0) return;
+        if (depth < 0 || budget.dirs-- <= 0) return;
         let entries;
         try {
             entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -484,7 +501,7 @@ function findExampleImageDirs(exampleDirs, maxDepth = 8) {
             return;
         }
         for (const entry of entries) {
-            if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
+            if (!descendableDir(entry, dir)) continue;
             const child = path.join(dir, entry.name);
             if (entry.name === 'images' && path.basename(dir) === 'doc') {
                 if (!found.includes(child)) found.push(child);
@@ -498,8 +515,26 @@ function findExampleImageDirs(exampleDirs, maxDepth = 8) {
     return found.sort();
 }
 
-function findByBasename(dir, base, depth) {
-    if (depth < 0) return null;
+/**
+ * Whether a walk may descend into this entry. On Windows a junction or a
+ * directory symlink still reports `isDirectory()` from `readdirSync` — libuv
+ * tests the directory attribute before the reparse point — so a cycle of
+ * junctions is walked as if it were a tree; `lstat` does see the reparse
+ * point. POSIX dirents already report links as links, so the extra stat is
+ * skipped there.
+ */
+function descendableDir(entry, parentDir) {
+    if (!entry.isDirectory() || entry.name.startsWith('.')) return false;
+    if (path.sep !== '\\') return true;
+    try {
+        return !fs.lstatSync(path.join(parentDir, entry.name)).isSymbolicLink();
+    } catch {
+        return false;
+    }
+}
+
+function findByBasename(dir, base, depth, budget) {
+    if (depth < 0 || budget.dirs-- <= 0) return null;
     let entries;
     try {
         entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -510,8 +545,8 @@ function findByBasename(dir, base, depth) {
         if (entry.isFile() && entry.name === base) return path.join(dir, entry.name);
     }
     for (const entry of entries) {
-        if (entry.isDirectory() && !entry.name.startsWith('.')) {
-            const found = findByBasename(path.join(dir, entry.name), base, depth - 1);
+        if (descendableDir(entry, dir)) {
+            const found = findByBasename(path.join(dir, entry.name), base, depth - 1, budget);
             if (found) return found;
         }
     }
@@ -526,10 +561,13 @@ function findByBasename(dir, base, depth) {
  * @param {Map<object, string[]>|WeakMap<object, string[]>} [cache] holds a
  *   session's segments so a session split across several nodes reads its file
  *   once. Optional: leaving it out is slower, never wrong.
+ * @param {Map<string, string|null>} [fileSearchCache] remembers basename
+ *   lookups, hits and misses both. Optional: leaving it out is slower, never
+ *   wrong.
  * @returns {{ok: true, text: string, lang: string|null, path: string} | {ok: false, reason: string}}
  */
-function resolveQuote(node, searchDirs, cache) {
-    const resolved = findQuoteFile(node.file, searchDirs);
+function resolveQuote(node, searchDirs, cache, fileSearchCache) {
+    const resolved = findQuoteFile(node.file, searchDirs, fileSearchCache);
     if (!resolved) {
         return { ok: false, reason: `file not found in exampledirs: ${node.file}` };
     }

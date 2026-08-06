@@ -325,16 +325,24 @@ function findFollowingDeclaration(text, from) {
         .trim() || null;
 }
 
-/** True when a document is worth previewing at all. */
+/**
+ * True when a document is worth previewing at all.
+ *
+ * The leading-whitespace class must not cross a newline: with the `m` flag,
+ * `^\s*` rescans the rest of a whitespace run from every line start inside it,
+ * which is quadratic — seconds of a blocked host on a large blank region, and
+ * CRLF doubles the run. Any match `^\s*` found across lines is also found by
+ * the later line's own anchor, so excluding `\n` changes no outcome.
+ */
 function looksLikeQDoc(text) {
-    return /\/\*!|^\s*\\(class|page|fn|qmltype|module|group|property|enum|example|headerfile|qmlproperty|qmlmodule|namespace|struct)\b/m.test(
+    return /\/\*!|^[^\S\n]*\\(class|page|fn|qmltype|module|group|property|enum|example|headerfile|qmlproperty|qmlmodule|namespace|struct)\b/m.test(
         text
     );
 }
 
 /** A topic command at the start of a line, which marks a real documentation page. */
 const TOPIC_LINE =
-    /^[\s*]*\\(page|class|struct|union|namespace|fn|typedef|enum|property|variable|macro|module|qmlmodule|group|example|externalpage|headerfile|qmltype|qmlvaluetype|qmlbasictype|qmlsignal|qmlmethod|qmlattachedproperty|qmlproperty)\b/m;
+    /^[ \t\r*]*\\(page|class|struct|union|namespace|fn|typedef|enum|property|variable|macro|module|qmlmodule|group|example|externalpage|headerfile|qmltype|qmlvaluetype|qmlbasictype|qmlsignal|qmlmethod|qmlattachedproperty|qmlproperty)\b/m;
 
 /**
  * How a file carries its documentation, from its name and, where the name alone

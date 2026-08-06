@@ -26,8 +26,18 @@
 
 const fs = require('fs');
 const path = require('path');
+const { isUnderPath, samePath } = require('../extension-helpers');
 
 const MAX_INCLUDE_DEPTH = 20;
+
+/**
+ * Ceiling on `${VAR}` splices per file. QDoc re-tokenises the inserted text
+ * (`text.insert(i, ...)` in `Config::load()`), so a value that contains its own
+ * reference grows the input forever — QDoc would hang on it too, but a preview
+ * must not. Real files use a handful of splices; past the cap the value is
+ * appended un-tokenised instead.
+ */
+const MAX_VALUE_SPLICES = 1000;
 
 /**
  * Marks a `$key` reference whose value is not known yet, so it can be resolved
@@ -281,13 +291,12 @@ class QdocConfig {
         for (const pattern of this.fileList('excludefiles')) {
             if (pattern.includes('*') || pattern.includes('?')) {
                 if (wildcardMatches(pattern, filePath)) return true;
-            } else if (pattern === filePath) {
+            } else if (samePath(pattern, filePath)) {
                 return true;
             }
         }
         for (const dir of this.pathList('excludedirs')) {
-            const prefix = dir.endsWith(path.sep) ? dir : dir + path.sep;
-            if (filePath.startsWith(prefix)) return true;
+            if (isUnderPath(dir, filePath)) return true;
         }
         return false;
     }
@@ -395,7 +404,11 @@ function parseConfig(rootFile, options = {}) {
 
         let text;
         try {
-            text = readFile(resolved);
+            // QDoc opens configurations with QFile::Text, so its tokenizer never
+            // sees a CRLF; without this, the `\r` of a Windows checkout is
+            // whitespace that nothing skips, and the value loop below never
+            // advances past it.
+            text = readFile(resolved).replace(/\r\n/g, '\n');
         } catch {
             config.problems.push({
                 message:
@@ -423,9 +436,12 @@ function parseConfig(rootFile, options = {}) {
         let buf = initialText;
         let i = 0;
         let line = 1;
+        let splices = 0;
 
+        // Every whitespace but the newline, as QDoc's SKIP_SPACES has it — a lone
+        // `\r`, `\v` or `\f` must advance the cursor, or the value loop sits on it.
         const skipSpaces = () => {
-            while (i < buf.length && (buf[i] === ' ' || buf[i] === '\t')) i++;
+            while (i < buf.length && isSpace(buf[i]) && buf[i] !== '\n') i++;
         };
         const skipToEol = () => {
             while (i < buf.length && buf[i] !== '\n') i++;
@@ -606,9 +622,20 @@ function parseConfig(rootFile, options = {}) {
                             // point forward. Leave a mark and settle it later.
                             produced = true;
                             word += PENDING + name + PENDING;
-                        } else if (braces) {
+                        } else if (braces && splices < MAX_VALUE_SPLICES) {
                             // Splice the value in so it is parsed as input.
+                            splices++;
                             buf = buf.slice(0, i) + val + buf.slice(i);
+                        } else if (braces) {
+                            if (splices === MAX_VALUE_SPLICES) {
+                                splices++;
+                                config.problems.push({
+                                    message: `\${${name}} expanded too many times — recursive value?`,
+                                    file,
+                                    line: keyLine,
+                                });
+                            }
+                            word += val;
                         } else {
                             word += val;
                         }
@@ -681,14 +708,24 @@ function expandPending(config) {
     }
 }
 
-/** Wildcard match, as `QRegularExpression::wildcardToRegularExpression` gives. */
-function wildcardMatches(pattern, filePath) {
+/**
+ * Wildcard match, as `Config::isFileExcluded()` applies it: the pattern goes
+ * through `QRegularExpression::wildcardToRegularExpression` with
+ * `UnanchoredWildcardConversion`, so it may match anywhere in the path, and a
+ * wildcard never crosses a separator — `[^/\\]` on Windows, `[^/]` elsewhere.
+ * QDoc compares case-sensitively even on Windows, but both its sides come from
+ * one canonical walk; here they have different provenance (`uri.fsPath`
+ * lowercases the drive letter, the pattern keeps the case the `.qdocconf`
+ * wrote), so Windows folds case to reproduce QDoc's outcome.
+ */
+function wildcardMatches(pattern, filePath, windows = path.sep === '\\') {
+    const wild = windows ? '[^/\\\\]' : '[^/]';
     const body = pattern
         .replace(/[.+^${}()|[\]\\]/g, '\\$&')
-        .replace(/\*/g, '[^/]*')
-        .replace(/\?/g, '[^/]');
+        .replace(/\*/g, `${wild}*`)
+        .replace(/\?/g, wild);
     try {
-        return new RegExp(`^${body}$`).test(filePath);
+        return new RegExp(body, windows ? 'i' : '').test(filePath);
     } catch {
         return false;
     }

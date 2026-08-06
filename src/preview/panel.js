@@ -132,13 +132,29 @@ class PreviewPanel {
         this.currentUri = document.uri;
         this.panel.title = `QDoc Preview: ${path.basename(document.fileName)}`;
 
-        const settings = readSettings(document.uri);
-        const { confPath, context } = await this.resolver.contextFor(document.uri, settings);
-        this.lastConfPath = confPath;
+        // `show()` and the listeners discard this promise, so a throw anywhere
+        // below would leave a webview that never receives HTML — a blank panel
+        // indistinguishable from a hang. Whatever goes wrong, the panel says so.
+        let rendered;
+        try {
+            const settings = readSettings(document.uri);
+            const { confPath, context } = await this.resolver.contextFor(document.uri, settings);
+            this.lastConfPath = confPath;
+            rendered = this.renderContent(document, confPath, context, settings, this.panel.webview);
+        } catch (err) {
+            rendered = {
+                body:
+                    `<div class="qdoc-error">QDocPreview failed to render ` +
+                    `<code>${escapeHtml(path.basename(document.fileName))}</code>: ` +
+                    `<pre>${escapeHtml(String((err && err.stack) || err))}</pre>` +
+                    `Please report this at ` +
+                    `https://github.com/alcazaco/QDocPreview/issues.</div>`,
+                status: '',
+            };
+        }
+        if (!this.panel) return;
 
         const webview = this.panel.webview;
-        const rendered = this.renderContent(document, confPath, context, settings, webview);
-
         if (this.loadedUri === document.uri.toString()) {
             void webview.postMessage({
                 type: 'render',
@@ -228,6 +244,7 @@ ${rendered.body}
                     webview
                 ),
             exampleDirs: context.exampleDirs,
+            fileSearchCache: context.fileSearchCache,
             showUnsupported: settings.showUnsupported,
             showTopicHeaders: settings.showTopicHeaders,
             altTextDisplay: settings.altTextDisplay,
@@ -251,7 +268,7 @@ ${rendered.body}
                     codeLanguages: context.codeLanguages,
                     fragment: kind.fragment,
                     quoted: kind.quoted,
-                    resolveInclude: (name) => resolveIncludeFile(name, context.sourceDirs, document),
+                    resolveInclude: (name) => resolveIncludeFile(name, context, document),
                 });
             } catch (err) {
                 rendered.push(
@@ -265,7 +282,17 @@ ${rendered.body}
             doc.line = block.line;
             // Lets the renderer show the declaration a topicless comment documents.
             doc.followingDeclaration = block.followingDeclaration;
-            rendered.push(renderer.renderBlock(doc, i));
+            // One comment's render fault must not blank the rest of the page;
+            // the linter already guards its renderBlock the same way.
+            try {
+                rendered.push(renderer.renderBlock(doc, i));
+            } catch (err) {
+                rendered.push(
+                    `<section class="qdoc-block"><div class="qdoc-error">Failed to render the comment at line ${
+                        block.line + 1
+                    }: ${escapeHtml(String(err && err.message ? err.message : err))}</div></section>`
+                );
+            }
             shown++;
             for (const problem of doc.problems) {
                 const resolved = this.resolveProblem(problem, settings, context);
@@ -431,10 +458,10 @@ function resolveRawImageUri(src, searchDirs, extraImageFiles, webview) {
  * The search has to recurse: Qt writes `\include qdir.cpp {section}` while
  * `sourcedirs` points at the module root, so the file sits several levels down.
  */
-function resolveIncludeFile(name, sourceDirs, document) {
+function resolveIncludeFile(name, context, document) {
     const fs = require('fs');
-    const dirs = [path.dirname(document.fileName), ...(sourceDirs || [])];
-    const resolved = findQuoteFile(name, dirs);
+    const dirs = [path.dirname(document.fileName), ...(context.sourceDirs || [])];
+    const resolved = findQuoteFile(name, dirs, context.fileSearchCache);
     if (!resolved) return null;
     try {
         return { text: fs.readFileSync(resolved, 'utf8'), path: resolved };

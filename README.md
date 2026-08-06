@@ -64,9 +64,14 @@ build. `qdocPreview.diagnostics.suppressedByConfig` changes that.
 
 ## Installation
 
-Download the latest `.vsix` from the
-[Releases page](https://github.com/alcazaco/QDocPreviewer/releases), then in
-VS Code: **Extensions** → **⋯** → **Install from VSIX…**
+**From the Marketplace:** search for *QDocPreview* in the Extensions view
+(`Cmd+Shift+X` / `Ctrl+Shift+X`) and select **Install**, or install it from the
+[Visual Studio Marketplace page](https://marketplace.visualstudio.com/items?itemName=AlexeiCazacov.qdocpreview).
+
+**From a `.vsix` file:** download the latest release from the
+[Releases page](https://github.com/alcazaco/QDocPreview/releases), then in
+VS Code: **Extensions** → **⋯** → **Install from VSIX…** Useful where the
+Marketplace is unreachable, or to try a specific version.
 
 ## Setup
 

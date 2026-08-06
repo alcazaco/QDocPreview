@@ -43,6 +43,18 @@ const TRAILING_PUNCT = '.,:;!?';
  */
 const BUILTIN_CODE_LANGUAGES = new Set(['c', 'cpp', 'qml', 'text']);
 
+/**
+ * Ceilings on the two constructs that splice text into the input and re-parse
+ * it. QDoc has no guard on either — `expandMacro()` rewinds onto its own
+ * expansion, and `DocParser::include()` splices unconditionally — so a macro
+ * that reintroduces its own invocation, or a section that includes itself,
+ * hangs QDoc too. A preview must not hang; past the cap the construct stops
+ * expanding and a problem says why. The largest legitimate counts measured
+ * over Qt are orders of magnitude below both limits.
+ */
+const MAX_MACRO_EXPANSIONS = 1000;
+const MAX_INCLUDE_SPLICES = 100;
+
 class Parser {
     /**
      * @param {object} [context]
@@ -77,7 +89,8 @@ class Parser {
          */
         this.baseSingleLineParagraph = Boolean(context.singleLineParagraph);
         this.singleLineParagraph = this.baseSingleLineParagraph;
-        this.includeDepth = 0;
+        this.includeSplices = 0;
+        this.macroExpansions = 0;
     }
 
     /**
@@ -633,6 +646,20 @@ class Parser {
         }
         const macro = this.macros.get(name);
         if (!macro || !macro.def) return false;
+
+        if (this.macroExpansions >= MAX_MACRO_EXPANSIONS) {
+            if (this.macroExpansions === MAX_MACRO_EXPANSIONS) {
+                this.macroExpansions++;
+                this.flag(
+                    `Macro '\\${name}' expanded ${MAX_MACRO_EXPANSIONS} times — ` +
+                        'recursive definition? Expansion stopped.',
+                    'error',
+                    { at: start, text: `\\${name}` }
+                );
+            }
+            return false;
+        }
+        this.macroExpansions++;
 
         this.pos = i;
         const args = this.readMacroArguments(macro);
@@ -1968,12 +1995,16 @@ class Parser {
     }
 
     handleInclude(target, identifier, parameters = [], backslashAt = this.pos) {
-        if (this.includeDepth > 16) {
+        // A total count, not a depth: the spliced text is parsed later by the
+        // main loop, so bracketing the splice with ++/-- never saw nesting at
+        // all, and a section that includes itself expanded without bound.
+        if (this.includeSplices >= MAX_INCLUDE_SPLICES) {
             this.currentContainer.push({
                 type: 'placeholder',
                 command: 'include',
                 args: `${target} — too many nested includes`,
                 offset: this.toOriginalOffset(backslashAt),
+                problem: `Too many nested includes — does '${target}' include itself?`,
             });
             return;
         }
@@ -2007,11 +2038,10 @@ class Parser {
         // disturb any offset that maps back to this document.
         text = expandArgumentsInString(text, parameters).replace(/\r\n?/g, '\n');
         // Splice the included markup into the input so it parses in context.
-        this.includeDepth++;
+        this.includeSplices++;
         const spliced = '\n' + text + '\n';
         this.recordEdit(this.pos, 0, spliced.length);
         this.input = this.input.slice(0, this.pos) + spliced + this.input.slice(this.pos);
-        this.includeDepth--;
     }
 
     evaluateCondition(condition) {

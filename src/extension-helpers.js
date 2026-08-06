@@ -43,6 +43,9 @@ function globMatches(pattern, filePath, caseInsensitive = false) {
         // added: `/a/b.c` became `/a/b\.c` and then `/a/b/.c`, so a root holding a dot —
         // `~/src/qt6.5/**`, say — never matched, and `/a/b.c` matched `/a/b/Xc` instead.
         .replace(/\\/g, '/')
+        // A trailing separator is habit, not meaning: `C:\src\qt\*\` should match
+        // what `C:\src\qt\*` matches. isUnderPath strips them the same way.
+        .replace(/\/+$/, '')
         .replace(/[.+^${}()|[\]]/g, '\\$&')
         // Park `**` first so the `*` rule cannot rewrite half of it.
         .replace(/\*\*/g, DOUBLE_STAR)
@@ -76,6 +79,21 @@ function isUnderPath(base, filePath, pathApi = path) {
     const b = normalize(filePath);
     if (a === b) return true;
     return b.startsWith(a + pathApi.sep) || b.startsWith(a + '/');
+}
+
+/**
+ * True when `a` and `b` name the same path. Windows filesystems compare
+ * case-insensitively, and the two sides often arrive with different case even
+ * for one file: `uri.fsPath` lowercases the drive letter, `path.resolve`
+ * preserves whatever the `.qdocconf` wrote.
+ *
+ * @param {string} a
+ * @param {string} b
+ * @param {typeof path} [pathApi]
+ */
+function samePath(a, b, pathApi = path) {
+    const fold = pathApi === path.win32 || pathApi.sep === '\\';
+    return fold ? a.toLowerCase() === b.toLowerCase() : a === b;
 }
 
 /**
@@ -144,6 +162,7 @@ function extensionCanHoldDoc(ext, documentationInHeaders) {
 module.exports = {
     globMatches,
     isUnderPath,
+    samePath,
     matchesAnyRoot,
     extensionCanHoldDoc,
     PREVIEWABLE_EXTENSIONS,

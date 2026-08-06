@@ -244,10 +244,11 @@ class QDocLinter {
                     fragment: kind.fragment,
                     quoted: kind.quoted,
                     resolveInclude: (name) => {
-                        const found = findQuoteFile(name, [
-                            path.dirname(document.fileName),
-                            ...(context.sourceDirs || []),
-                        ]);
+                        const found = findQuoteFile(
+                            name,
+                            [path.dirname(document.fileName), ...(context.sourceDirs || [])],
+                            context.fileSearchCache
+                        );
                         if (!found) return null;
                         try {
                             return { text: require('fs').readFileSync(found, 'utf8'), path: found };
@@ -287,6 +288,7 @@ class QDocLinter {
             const renderer = new Renderer({
                 resolveImage: (src) => findImageFile(src, context.imageSearchDirs) && 'ok',
                 exampleDirs: context.exampleDirs,
+                fileSearchCache: context.fileSearchCache,
                 showUnsupported: false,
                 showTopicHeaders: false,
                 altTextDisplay: 'caption',

@@ -23,6 +23,7 @@ const path = require('path');
 const { parseConfig } = require('./confParser');
 const { buildMacroTable } = require('../doc/macros');
 const { findExampleImageDirs } = require('../doc/quoter');
+const { isUnderPath, samePath } = require('../extension-helpers');
 
 class ConfResolver {
     /** @param {import('./confIndex').ConfIndex} index */
@@ -82,6 +83,12 @@ class ConfResolver {
         if (!entry.exampleImageDirs) {
             entry.exampleImageDirs = findExampleImageDirs(exampleDirs);
         }
+        // Basename lookups, hits and misses both: a page of unresolvable
+        // `\snippet` names re-walked every search root on every render. Lives on
+        // the entry so `clearCaches()` and an edited `.qdocconf` invalidate it.
+        if (!entry.fileSearchCache) {
+            entry.fileSearchCache = new Map();
+        }
 
         return {
             confPath,
@@ -90,6 +97,7 @@ class ConfResolver {
                 imageDirs,
                 exampleDirs,
                 exampleImageDirs: entry.exampleImageDirs,
+                fileSearchCache: entry.fileSearchCache,
                 // Order: the module's own images first, then example images, then the
                 // example trees themselves.
                 imageSearchDirs: [...imageDirs, ...entry.exampleImageDirs, ...exampleDirs],
@@ -217,8 +225,7 @@ class ConfResolver {
         let nearest = null;
 
         while (true) {
-            const prefix = dir.endsWith(path.sep) ? dir : dir + path.sep;
-            const level = candidates.filter((c) => c.startsWith(prefix));
+            const level = candidates.filter((c) => isUnderPath(dir, c));
             if (level.length) {
                 const claimed = this.verifyBySourceDirs(filePath, level, settings);
                 if (claimed) return claimed;
@@ -265,9 +272,12 @@ class ConfResolver {
                 ...config.pathList('exampledirs'),
             ];
             for (const dir of dirs) {
-                const prefix = dir.endsWith(path.sep) ? dir : dir + path.sep;
-                if (filePath.startsWith(prefix) && prefix.length > bestLength) {
-                    bestLength = prefix.length;
+                // Case-folding containment: `uri.fsPath` lowercases the drive
+                // letter while a resolved absolute `sourcedirs` entry keeps its
+                // written case, so a plain startsWith misses on Windows.
+                const specificity = dir.length + 1;
+                if (isUnderPath(dir, filePath) && specificity > bestLength) {
+                    bestLength = specificity;
                     best = conf;
                 }
             }
@@ -275,7 +285,7 @@ class ConfResolver {
             for (const key of ['sources', 'headers']) {
                 for (const entry of config.vars.get(key) || []) {
                     const abs = path.resolve(entry.dir, entry.value);
-                    if (abs === filePath && filePath.length > bestLength) {
+                    if (samePath(abs, filePath) && filePath.length > bestLength) {
                         bestLength = filePath.length;
                         best = conf;
                     }

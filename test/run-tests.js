@@ -17,19 +17,21 @@ const os = require('os');
 const path = require('path');
 const vm = require('vm');
 
-const { parseConfig, expandKey } = require('../src/config/confParser');
+const { parseConfig, expandKey, wildcardMatches } = require('../src/config/confParser');
 const { buildMacroTable, numParams } = require('../src/doc/macros');
 const {
     extractDocBlocks,
     demargin,
     findFollowingDeclaration,
     documentKind,
+    looksLikeQDoc,
 } = require('../src/doc/comments');
 const { parseDoc } = require('../src/doc/parser');
 const {
     findExampleImageDirs,
     findImageFile,
     findRawImageFile,
+    findQuoteFile,
     extractSnippet,
     runQuoteSteps,
     runQuoteSegments,
@@ -47,6 +49,7 @@ const {
 const {
     globMatches,
     isUnderPath,
+    samePath,
     matchesAnyRoot,
     extensionCanHoldDoc,
 } = require('../src/extension-helpers');
@@ -2704,6 +2707,192 @@ test('the doc-directory preference accepts both separators', () => {
     const re = /(^|[\\/])doc[\\/]/;
     assert.ok(re.test('src/corelib/doc/x.qdocconf'));
     assert.ok(re.test('src\\corelib\\doc\\x.qdocconf'));
+});
+
+// ------------------------------------------------------------ vsix packaging
+
+group('vsix packaging');
+
+const { rebaseLinks, repositoryWebUrl } = require('../tools/package-vsix');
+const REPO_URL = 'https://github.com/example/repo.git';
+
+test('a relative image is rebased onto raw', () => {
+    assert.strictEqual(
+        rebaseLinks('![shot](images/shot.png)', REPO_URL),
+        '![shot](https://github.com/example/repo/raw/HEAD/images/shot.png)'
+    );
+});
+
+test('a relative link is rebased onto blob', () => {
+    assert.strictEqual(
+        rebaseLinks('[contributing](CONTRIBUTING.md)', REPO_URL),
+        '[contributing](https://github.com/example/repo/blob/HEAD/CONTRIBUTING.md)'
+    );
+});
+
+test('image text wrapping across lines still rebases', () => {
+    // The README wraps alt text at 80 columns, so the pattern must span the
+    // newline inside the brackets.
+    const wrapped = '![The editor toolbar, with the button beside a .qdoc\nfile](images/how-to-use.png)';
+    assert.ok(rebaseLinks(wrapped, REPO_URL).includes('/raw/HEAD/images/how-to-use.png'));
+});
+
+test('absolute URLs, anchors and mailto are untouched', () => {
+    for (const target of ['https://doc.qt.io/x', '#setup', 'mailto:a@b.c', '//cdn.example.com/x.png']) {
+        const text = `[t](${target})`;
+        assert.strictEqual(rebaseLinks(text, REPO_URL), text, target);
+    }
+});
+
+test('a leading ./ is folded into the rebase', () => {
+    assert.strictEqual(
+        rebaseLinks('![x](./images/x.png)', REPO_URL),
+        '![x](https://github.com/example/repo/raw/HEAD/images/x.png)'
+    );
+});
+
+test('a link title survives the rebase', () => {
+    assert.strictEqual(
+        rebaseLinks('![x](images/x.png "the title")', REPO_URL),
+        '![x](https://github.com/example/repo/raw/HEAD/images/x.png "the title")'
+    );
+});
+
+test('every way of writing the repository URL reduces to the web URL', () => {
+    for (const url of [
+        'https://github.com/example/repo.git',
+        'https://github.com/example/repo',
+        'git+https://github.com/example/repo.git',
+        'git@github.com:example/repo.git',
+        'ssh://git@github.com/example/repo.git',
+    ]) {
+        assert.strictEqual(repositoryWebUrl(url), 'https://github.com/example/repo', url);
+    }
+});
+
+test('no usable repository URL leaves the markdown alone', () => {
+    const text = '![x](images/x.png)';
+    assert.strictEqual(rebaseLinks(text, undefined), text);
+    assert.strictEqual(rebaseLinks(text, 'not a url'), text);
+});
+
+// ------------------------------------------------------- Windows compatibility
+
+group('Windows compatibility');
+
+test('a CRLF .qdocconf parses exactly as its LF form', () => {
+    // Git for Windows checks text files out with CRLF by default. QDoc never
+    // sees those: it opens configurations with QFile::Text. The preview's
+    // tokenizer used to sit forever on the `\r` of the first assignment line.
+    const text = [
+        'project = QtCore',
+        'sourcedirs = ../src ../gen',
+        'macro.foo = "b a r"',
+        'empty =',
+        '# a comment',
+        'after = ok',
+        '',
+    ].join('\n');
+    const lf = fixture({ 'p.qdocconf': text });
+    const crlf = fixture({ 'p.qdocconf': text.replace(/\n/g, '\r\n') });
+    const a = parseConfig(path.join(lf, 'p.qdocconf'));
+    const b = parseConfig(path.join(crlf, 'p.qdocconf'));
+    for (const key of ['project', 'sourcedirs', 'macro.foo', 'empty', 'after']) {
+        assert.strictEqual(b.value(key), a.value(key), key);
+    }
+    assert.strictEqual(b.problems.length, 0);
+});
+
+test('a lone \\r, \\v or \\f in a value line still terminates', () => {
+    // Only \r\n is normalised away, as QFile::Text has it; anything else must
+    // be walked over, the way QDoc's SKIP_SPACES skips every space but \n.
+    for (const stray of ['\r', '\v', '\f']) {
+        const dir = fixture({ 'p.qdocconf': `a = b${stray}\nc = d\n` });
+        const config = parseConfig(path.join(dir, 'p.qdocconf'));
+        assert.strictEqual(config.value('a'), 'b', JSON.stringify(stray));
+        assert.strictEqual(config.value('c'), 'd', JSON.stringify(stray));
+    }
+});
+
+test('a self-referential ${VAR} stops with a problem instead of hanging', () => {
+    // QDoc splices ${VAR} content back into the input for re-processing, so a
+    // value that contains its own reference grows forever — in QDoc too. The
+    // preview caps the splices and says why.
+    const dir = fixture({ 'p.qdocconf': 'k = ${LOOP}\n' });
+    const config = parseConfig(path.join(dir, 'p.qdocconf'), {
+        variables: { LOOP: 'x${LOOP}' },
+    });
+    assert.ok(config.problems.some((p) => /LOOP.*expanded too many times/.test(p.message)));
+});
+
+test('paths compare case-insensitively on Windows, sensitively elsewhere', () => {
+    assert.ok(samePath('C:\\Qt\\a.cpp', 'c:\\qt\\A.CPP', path.win32));
+    assert.ok(!samePath('C:\\Qt\\a.cpp', 'c:\\qt\\other.cpp', path.win32));
+    assert.ok(!samePath('/a/b.cpp', '/a/B.cpp', path.posix));
+    // The drive-letter mismatch that broke conf matching: uri.fsPath lowercases
+    // the letter, path.win32.resolve keeps the case the .qdocconf wrote.
+    assert.ok(isUnderPath('C:\\Qt\\src', 'c:\\qt\\src\\corelib\\qstring.cpp', path.win32));
+    assert.ok(!isUnderPath('/a/src', '/a/SRC/x.cpp', path.posix));
+});
+
+test('a wildcard does not cross a Windows separator, and folds case', () => {
+    // Qt's wildcardToRegularExpression uses [^/\\] on Windows, so `*` stops at
+    // either separator; the old [^/] walked straight through backslashes.
+    assert.ok(!wildcardMatches('C:\\src\\*.qdoc', 'C:\\src\\sub\\deep\\foo.qdoc', true));
+    assert.ok(wildcardMatches('C:\\src\\*.qdoc', 'c:\\SRC\\foo.qdoc', true));
+    assert.ok(!wildcardMatches('/src/*.qdoc', '/src/sub/foo.qdoc', false));
+    assert.ok(wildcardMatches('/src/*.qdoc', '/src/foo.qdoc', false));
+});
+
+test('wildcard matching is unanchored, as Config::isFileExcluded has it', () => {
+    // QDoc converts with UnanchoredWildcardConversion and asks hasMatch(), so
+    // the pattern may match anywhere in the path.
+    assert.ok(wildcardMatches('*_p.h', '/qt/src/corelib/thing_p.h', false));
+});
+
+test('mutually recursive macros stop with a problem instead of hanging', () => {
+    const dir = fixture({ 'p.qdocconf': 'macro.aaa = "x \\\\bbb"\nmacro.bbb = "y \\\\aaa"\n' });
+    const macros = buildMacroTable(parseConfig(path.join(dir, 'p.qdocconf')));
+    const doc = parseDoc('\\aaa keeps going.\n', { macros });
+    assert.ok(
+        doc.problems.some((p) => /expanded 1000 times/.test(p.message)),
+        'the expansion cap must report itself'
+    );
+});
+
+test('a self-including \\include stops instead of expanding forever', () => {
+    const doc = parseDoc('\\include self.qdocinc\n', {
+        resolveInclude: () => ({ text: '\\include self.qdocinc', path: '/x/self.qdocinc' }),
+    });
+    assert.ok(JSON.stringify(doc.body).includes('too many nested includes'));
+});
+
+test('a failed basename search is remembered, and a hit is too', () => {
+    const dir = fixture({ 'deep/present.cpp': '// content' });
+    const cache = new Map();
+    assert.strictEqual(findQuoteFile('nope/absent.cpp', [dir], cache), null);
+    assert.ok([...cache.values()].includes(null), 'the miss itself must be cached');
+    assert.strictEqual(findQuoteFile('nope/absent.cpp', [dir], cache), null);
+    const found = findQuoteFile('elsewhere/present.cpp', [dir], cache);
+    assert.ok(found && found.endsWith('present.cpp'));
+    assert.strictEqual(findQuoteFile('elsewhere/present.cpp', [dir], cache), found);
+});
+
+test('looksLikeQDoc stays linear over blank regions and still matches', () => {
+    assert.ok(looksLikeQDoc('    \\class QFoo\n'));
+    assert.ok(looksLikeQDoc('text\n/*! stuff */\n'));
+    assert.ok(!looksLikeQDoc('int main() {}\n'));
+    // The pathological case: a large whitespace run. `^\s*` under /m rescanned
+    // it from every line start — quadratic, seconds on the host thread.
+    const blank = '\r\n'.repeat(50000) + 'no markup here';
+    const begin = Date.now();
+    assert.ok(!looksLikeQDoc(blank));
+    assert.ok(Date.now() - begin < 500, 'must not be quadratic over whitespace');
+});
+
+test('a glob root written with a trailing separator still matches', () => {
+    assert.ok(globMatches('C:\\src\\qt\\*\\', 'C:\\src\\qt\\qtbase\\x.qdoc', true));
+    assert.ok(globMatches('/src/qt/*/', '/src/qt/qtbase/x.qdoc'));
 });
 
 // -------------------------------------------------------------------- done
