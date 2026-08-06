@@ -122,8 +122,11 @@ class Parser {
         this.paraWrap = null;
         // Inline formatting currently open, innermost last.
         this.formatStack = [];
-        // Block commands currently open, innermost last.
-        this.openStack = [];
+        // Block commands currently open, innermost last. Each entry is
+        // `{name, at, reported}`: `at` anchors a missing-`\end` diagnostic on the
+        // opening command, `reported` stops the end-of-parse sweep from repeating
+        // a warning the mismatched-close unwind already gave.
+        this.openBlocks = [];
         this.valueList = null;
         // `\brief` and `\title` are paragraph-scoped in QDoc, so their text is
         // collected by closePara() rather than read off a single line.
@@ -138,6 +141,9 @@ class Parser {
 
         this.run();
         this.closePara();
+        // A fragment legitimately ends inside blocks its includer closes, the
+        // mirror image of openImplicitList(), so only a whole comment is swept.
+        if (!this.fragment) this.reportUnclosed();
         while (this.containers.length > 1) this.containers.pop();
 
         return {
@@ -1192,7 +1198,7 @@ class Parser {
                 const node = { type: 'admonition', kind: ADMONITIONS.get(name), children: [] };
                 this.currentContainer.push(node);
                 this.containers.push(node.children);
-                this.openStack.push(name);
+                this.openBlocks.push({ name, at: backslashAt });
                 return true;
             }
             case 'endlegalese':
@@ -1222,7 +1228,7 @@ class Parser {
                 const node = { type: 'details', summary, children: [] };
                 this.currentContainer.push(node);
                 this.containers.push(node.children);
-                this.openStack.push('details');
+                this.openBlocks.push({ name: 'details', at: backslashAt });
                 return true;
             }
             case 'enddetails':
@@ -1235,7 +1241,7 @@ class Parser {
                 const node = { type: 'div', attrs, children: [] };
                 this.currentContainer.push(node);
                 this.containers.push(node.children);
-                this.openStack.push('div');
+                this.openBlocks.push({ name: 'div', at: backslashAt });
                 return true;
             }
             case 'enddiv':
@@ -1293,7 +1299,9 @@ class Parser {
             case 'endqml':
             case 'endcpp':
             case 'endcpptext':
-                return true;
+                // Reached only when no verbatim block is open — a matched one is
+                // consumed by getUntilEnd().
+                return this.strayEnd(name, backslashAt);
 
             case 'raw': {
                 this.closePara();
@@ -1311,14 +1319,14 @@ class Parser {
                 return true;
             }
             case 'endraw':
-                return true;
+                return this.strayEnd(name, backslashAt);
 
             case 'omit':
                 this.closePara();
                 this.getUntilEnd('omit');
                 return true;
             case 'endomit':
-                return true;
+                return this.strayEnd(name, backslashAt);
 
             // --- lists ---------------------------------------------------------
             case 'list': {
@@ -1341,7 +1349,7 @@ class Parser {
                     items: [],
                 };
                 this.currentContainer.push(node);
-                this.openStack.push('list');
+                this.openBlocks.push({ name: 'list', at: backslashAt });
                 this.listStack = this.listStack || [];
                 this.listStack.push(node);
                 return true;
@@ -1352,6 +1360,7 @@ class Parser {
                     const node = this.listStack[this.listStack.length - 1];
                     if (node._itemOpen) this.popContainer();
                     this.listStack.pop();
+                    if (this.topOpenName() !== 'list') this.warnUnwind('list');
                     this.popOpen('list');
                 } else {
                     this.flag("Unexpected '\\endlist'", 'warning', {
@@ -1374,7 +1383,7 @@ class Parser {
                 const width = this.getOptionalArgument();
                 const node = { type: 'table', width: width || null, rows: [], caption: null };
                 this.currentContainer.push(node);
-                this.openStack.push('table');
+                this.openBlocks.push({ name: 'table', at: backslashAt });
                 this.tableStack = this.tableStack || [];
                 this.tableStack.push(node);
                 return true;
@@ -1385,6 +1394,7 @@ class Parser {
                     const node = this.tableStack[this.tableStack.length - 1];
                     if (node._cellOpen) this.popContainer();
                     this.tableStack.pop();
+                    if (this.topOpenName() !== 'table') this.warnUnwind('table');
                     this.popOpen('table');
                 } else {
                     this.flag("Unexpected '\\endtable'", 'warning', {
@@ -1504,7 +1514,7 @@ class Parser {
                     name === 'target' &&
                     this.tableStack &&
                     this.tableStack.length &&
-                    this.openStack[this.openStack.length - 1] === 'table' &&
+                    this.topOpenName() === 'table' &&
                     !this.tableStack[this.tableStack.length - 1]._cellOpen
                 ) {
                     this.flag(
@@ -1678,7 +1688,7 @@ class Parser {
                 const condition = this.getRestOfLine();
                 this.conditionStack = this.conditionStack || [];
                 const active = this.evaluateCondition(condition);
-                this.conditionStack.push(active);
+                this.conditionStack.push({ active, at: backslashAt });
                 if (!active) this.skipToConditionBranch();
                 return true;
             }
@@ -1686,12 +1696,16 @@ class Parser {
                 // Reaching `\else` on an active branch means the rest is skipped.
                 if (this.conditionStack && this.conditionStack.length) {
                     this.skipToEndif();
+                    return true;
                 }
-                return true;
+                return this.strayEnd(name, backslashAt);
             }
             case 'endif':
-                if (this.conditionStack) this.conditionStack.pop();
-                return true;
+                if (this.conditionStack && this.conditionStack.length) {
+                    this.conditionStack.pop();
+                    return true;
+                }
+                return this.strayEnd(name, backslashAt);
 
             // --- misc ----------------------------------------------------------
             case 'br':
@@ -1768,7 +1782,7 @@ class Parser {
             // any misplacement are reported.
             case 'toc': {
                 this.closePara();
-                if (this.openStack.includes('toc')) {
+                if (this.hasOpen('toc')) {
                     this.flag("Cannot nest '\\toc' commands", 'warning', {
                         at: backslashAt,
                         text: '\\toc',
@@ -1777,7 +1791,7 @@ class Parser {
                 const node = { type: 'toc', children: [] };
                 this.currentContainer.push(node);
                 this.containers.push(node.children);
-                this.openStack.push('toc');
+                this.openBlocks.push({ name: 'toc', at: backslashAt });
                 return true;
             }
             case 'endtoc':
@@ -1786,7 +1800,7 @@ class Parser {
             case 'tocentry': {
                 // Falls through to `CMD_L` in QDoc — a link command, taking an
                 // optional `[criteria]`, a `{target}` and an optional `{text}`.
-                if (!this.openStack.includes('toc')) {
+                if (!this.hasOpen('toc')) {
                     this.flag("Command '\\tocentry' outside of '\\toc'", 'warning', {
                         rule: 'misplaced-command',
                         at: backslashAt,
@@ -1804,7 +1818,7 @@ class Parser {
             }
             case 'compareswith': {
                 this.closePara();
-                if (this.openStack.includes('compareswith')) {
+                if (this.hasOpen('compareswith')) {
                     this.flag("Cannot nest '\\compareswith' commands", 'warning', {
                         at: backslashAt,
                         text: '\\compareswith',
@@ -1839,7 +1853,7 @@ class Parser {
                 return true;
             }
             case 'endcompareswith':
-                return true;
+                return this.strayEnd(name, backslashAt);
             case 'endmapref':
                 return true;
             case 'index':
@@ -1868,17 +1882,93 @@ class Parser {
 
     closeContainer(kind, at) {
         this.closePara();
-        if (this.openStack[this.openStack.length - 1] === kind) {
-            this.openStack.pop();
+        if (this.topOpenName() === kind) {
+            this.openBlocks.pop();
             this.popContainer();
+        } else if (this.hasOpen(kind)) {
+            // The block is open but not innermost. QDoc pops the skipped levels
+            // with one warning each and leaves this block for the end-of-comment
+            // report (docparser.cpp closeCommand()); the same messages come out
+            // here, but recovery is untouched — the entry stays and the sweep in
+            // reportUnclosed() still names this block.
+            this.warnUnwind(kind);
         } else {
             this.flag(`Unexpected '\\end${kind}'`, 'warning', { at, text: `\\end${kind}` });
         }
     }
 
+    /** The name of the innermost open block command, if any. */
+    topOpenName() {
+        const top = this.openBlocks[this.openBlocks.length - 1];
+        return top ? top.name : undefined;
+    }
+
+    /** True while a `\name` block is open at any depth. */
+    hasOpen(name) {
+        return this.openBlocks.some((entry) => entry.name === name);
+    }
+
+    /**
+     * Reports the blocks a mismatched `\end` command skips over: closing `\endY`
+     * while `\X` is still open inside it means an `\endX` went missing earlier.
+     * Mirrors the unwind warnings in QDoc's `closeCommand()`. Entries are marked
+     * so reportUnclosed() does not name them a second time.
+     */
+    warnUnwind(endName) {
+        for (let i = this.openBlocks.length - 1; i >= 0; i--) {
+            const entry = this.openBlocks[i];
+            if (entry.name === endName) break;
+            if (entry.reported) continue;
+            entry.reported = true;
+            this.warn(
+                `Missing '\\end${entry.name}' before '\\end${endName}'`,
+                'error',
+                entry.at
+            );
+        }
+    }
+
+    /**
+     * Reports every block still open when the comment ends, innermost first,
+     * each anchored on its opening command. QDoc names only the innermost one,
+     * never faults `\legalese`, and drops a missing `\endif` whenever another
+     * block is open (docparser.cpp, end of parse()) — deliberately a superset
+     * here, since each of those hides a real problem.
+     */
+    reportUnclosed() {
+        for (let i = this.openBlocks.length - 1; i >= 0; i--) {
+            const entry = this.openBlocks[i];
+            if (entry.reported) continue;
+            this.flag(`Missing '\\end${entry.name}'`, 'error', {
+                at: entry.at,
+                text: `\\end${entry.name}`,
+            });
+        }
+        const conditions = this.conditionStack || [];
+        for (let i = conditions.length - 1; i >= 0; i--) {
+            this.flag("Missing '\\endif'", 'error', { at: conditions[i].at, text: '\\endif' });
+        }
+    }
+
+    /**
+     * Reports an `\end` command with nothing to close. Suppressed in a fragment,
+     * which may close a block its includer opened — the mirror image of
+     * openImplicitList().
+     */
+    strayEnd(name, at) {
+        if (!this.fragment) {
+            this.flag(`Unexpected '\\${name}'`, 'warning', { at, text: `\\${name}` });
+        }
+        return true;
+    }
+
     popOpen(kind) {
-        const at = this.openStack.lastIndexOf(kind);
-        if (at !== -1) this.openStack.splice(at, 1);
+        for (let i = this.openBlocks.length - 1; i >= 0; i--) {
+            if (this.openBlocks[i].name === kind) {
+                this.openBlocks.splice(i, 1);
+                return;
+            }
+        }
     }
 
     /**
@@ -1890,7 +1980,7 @@ class Parser {
     openImplicitList() {
         const list = { type: 'list', style: 'bullet', start: 1, items: [], implicit: true };
         this.currentContainer.push(list);
-        this.openStack.push('list');
+        this.openBlocks.push({ name: 'list', at: 0 });
         this.listStack = this.listStack || [];
         this.listStack.push(list);
     }
@@ -1898,9 +1988,7 @@ class Parser {
     handleListItem(at) {
         this.closePara();
         const inTable =
-            this.tableStack &&
-            this.tableStack.length &&
-            this.openStack[this.openStack.length - 1] === 'table';
+            this.tableStack && this.tableStack.length && this.topOpenName() === 'table';
 
         if (inTable) {
             const table = this.tableStack[this.tableStack.length - 1];
@@ -1953,7 +2041,7 @@ class Parser {
             // QDoc words this differently depending on whether some other block is
             // open, which is the more useful hint of the two.
             const command = isHeader ? 'header' : 'row';
-            const outer = this.openStack[this.openStack.length - 1];
+            const outer = this.topOpenName();
             const message = outer
                 ? `Cannot use '\\${command}' within '\\${outer}'`
                 : `Cannot use '\\${command}' outside of '\\table'`;

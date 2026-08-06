@@ -13,4 +13,7 @@
     \printline foo
 
     \unknowncommand here
+
+    \list
+    \li An item whose list is never closed
 */

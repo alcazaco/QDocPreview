@@ -196,7 +196,7 @@ const MESSAGE_RULES = [
         'config-syntax',
     ],
     [
-        /outside of '|within '|^Unexpected '\\\\|^Command '.*' outside|^Cannot nest|outside table item/,
+        /outside of '|within '|^Unexpected '\\|^Command '.*' outside|^Cannot nest|outside table item/,
         'misplaced-command',
     ],
     [

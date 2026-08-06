@@ -1377,6 +1377,116 @@ test('unterminated block is an error', () => {
     assert.ok(doc.problems.some((p) => p.severity === 'error'));
 });
 
+test('an unclosed block command is reported at its opener', () => {
+    const cases = [
+        ['Intro.\n\n\\list\n\\li a\n', 'list'],
+        ['Intro.\n\n\\table\n\\row\n\\li a\n', 'table'],
+        ['Intro.\n\n\\div {x}\ntext\n', 'div'],
+        ['Intro.\n\n\\quotation\ntext\n', 'quotation'],
+        ['Intro.\n\n\\legalese\ntext\n', 'legalese'],
+        ['Intro.\n\n\\sidebar\ntext\n', 'sidebar'],
+        ['Intro.\n\n\\footnote\ntext\n', 'footnote'],
+        ['Intro.\n\n\\details {s}\ntext\n', 'details'],
+        ['Intro.\n\n\\toc\n\\tocentry {a}\n', 'toc'],
+    ];
+    for (const [source, name] of cases) {
+        const doc = parseDoc(source);
+        const problem = doc.problems.find((p) => p.message === `Missing '\\end${name}'`);
+        assert.ok(problem, `expected Missing '\\end${name}'`);
+        assert.strictEqual(problem.severity, 'error', name);
+        assert.strictEqual(problem.rule, 'unterminated-block', name);
+        assert.strictEqual(problem.offset, source.indexOf(`\\${name}`), name);
+    }
+});
+
+test('every unclosed block is reported, innermost first', () => {
+    // QDoc names only the innermost one; each hidden level is a real problem.
+    const source = 'Intro.\n\n\\quotation\ntext\n\\list\n\\li a\n';
+    const doc = parseDoc(source);
+    const missing = doc.problems.filter((p) => /^Missing '\\end/.test(p.message));
+    assert.deepStrictEqual(
+        missing.map((p) => p.message),
+        ["Missing '\\endlist'", "Missing '\\endquotation'"]
+    );
+    assert.strictEqual(missing[0].offset, source.indexOf('\\list'));
+    assert.strictEqual(missing[1].offset, source.indexOf('\\quotation'));
+});
+
+test('an unclosed \\if is reported even alongside other open blocks', () => {
+    const source = 'Intro.\n\n\\if defined(foo)\ntext\n';
+    const doc = parseDoc(source);
+    const problem = doc.problems.find((p) => p.message === "Missing '\\endif'");
+    assert.ok(problem);
+    assert.strictEqual(problem.severity, 'error');
+    assert.strictEqual(problem.offset, source.indexOf('\\if'));
+
+    // QDoc swallows the missing `\endif` when any block is open; both come out
+    // here. The condition must hold, or the list sits in a skipped branch.
+    const both = parseDoc('\\if true\n\\list\n\\li a\n');
+    assert.ok(both.problems.some((p) => p.message === "Missing '\\endlist'"));
+    assert.ok(both.problems.some((p) => p.message === "Missing '\\endif'"));
+});
+
+test('a mismatched close reports the block it skips over', () => {
+    const source = '\\table\n\\row\n\\li\n\\list\n\\li x\n\\endtable\n';
+    const doc = parseDoc(source);
+    assert.deepStrictEqual(
+        doc.problems.map((p) => p.message),
+        ["Missing '\\endlist' before '\\endtable'"]
+    );
+    assert.strictEqual(doc.problems[0].offset, source.indexOf('\\list'));
+    assert.strictEqual(doc.problems[0].severity, 'error');
+    assert.strictEqual(doc.problems[0].rule, 'unterminated-block');
+});
+
+test('a mismatched container close matches the QDoc recovery cascade', () => {
+    // QDoc pops the skipped list with one warning and leaves the quotation for
+    // the end-of-comment report (docparser.cpp closeCommand()); same two here.
+    const doc = parseDoc('\\quotation\n\\list\n\\li a\n\\endquotation\n');
+    assert.deepStrictEqual(
+        doc.problems.map((p) => p.message),
+        ["Missing '\\endlist' before '\\endquotation'", "Missing '\\endquotation'"]
+    );
+});
+
+test('stray end commands are reported as unexpected', () => {
+    const names = [
+        'endcode',
+        'endqml',
+        'endcpp',
+        'endcpptext',
+        'endraw',
+        'endomit',
+        'endcompareswith',
+        'endif',
+        'else',
+    ];
+    for (const name of names) {
+        const doc = parseDoc(`Intro.\n\n\\${name}\n`);
+        const problem = doc.problems.find((p) => p.message === `Unexpected '\\${name}'`);
+        assert.ok(problem, `expected Unexpected '\\${name}'`);
+        assert.strictEqual(problem.severity, 'warning', name);
+        assert.strictEqual(problem.rule, 'misplaced-command', name);
+    }
+});
+
+test('a fragment may leave blocks open and close blocks it did not open', () => {
+    assert.deepStrictEqual(parseDoc('\\list\n\\li a\n', { fragment: true }).problems, []);
+    assert.deepStrictEqual(
+        parseDoc('\\if defined(foo)\ntext\n', { fragment: true }).problems,
+        []
+    );
+    assert.deepStrictEqual(parseDoc('\\endcode\n', { fragment: true }).problems, []);
+    assert.deepStrictEqual(parseDoc('\\endif\n', { fragment: true }).problems, []);
+});
+
+test('\\link is legacy and excluded from the missing-end checks', () => {
+    // A qdoc2-era command QDoc still parses but no longer documents; per review,
+    // neither an unterminated `\link` nor a stray `\endlink` is faulted.
+    assert.deepStrictEqual(parseDoc('\\link http://x text\n').problems, []);
+    assert.deepStrictEqual(parseDoc('Intro.\n\n\\endlink\n').problems, []);
+});
+
 test('offsets stay correct after a macro expansion', () => {
     const dir = fixture({ 'p.qdocconf': 'macro.macos = "macOS"\n' });
     const macros = buildMacroTable(parseConfig(path.join(dir, 'p.qdocconf')));
@@ -2168,6 +2278,12 @@ test('every message the linter can emit maps to a real rule', () => {
     const messages = [
         "Missing '}'",
         "Missing '\\endcode'",
+        "Missing '\\endlist'",
+        "Missing '\\endlist' before '\\endtable'",
+        "Missing '\\endif'",
+        "Unexpected '\\endlist'",
+        "Unexpected '\\endraw'",
+        "Unexpected '\\else'",
         "Missing ']'",
         "'\\bold' is deprecated. Use '\\b'",
         "Unknown command '\\macOS'",
@@ -2215,6 +2331,14 @@ test('messages are mapped to the rule that describes them', () => {
         ['Missing image: a.png', 'missing-image'],
         ["Unknown command '\\macOS'", 'unknown-command'],
         ['Cannot find file or directory: images', 'config-missing-path'],
+        // The pattern for these once required a double backslash no message has,
+        // dropping every stray `\end` into the fallback.
+        ["Unexpected '\\endlist'", 'misplaced-command'],
+        ["Unexpected '\\else'", 'misplaced-command'],
+        ["Missing '\\endlist' before '\\endtable'", 'unterminated-block'],
+        // Config messages keep precedence over the misplaced-command pattern.
+        ["Unexpected '='", 'config-syntax'],
+        ["Unexpected character '@' at beginning of line", 'config-syntax'],
     ];
     for (const [message, id] of expected) {
         assert.strictEqual(ruleForMessage(message), id, message);

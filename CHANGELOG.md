@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- **Missing `\end...` commands are now caught for every block.** An unclosed
+  `\list`, `\table`, `\div`, `\quotation`, `\legalese`, `\sidebar`,
+  `\footnote`, `\details`, `\toc`, or `\if` is reported as an error anchored
+  on the opening command — QDoc itself names only the innermost one. A
+  mismatched close (`\endtable` while a `\list` is still open) reports
+  `Missing '\endlist' before '\endtable'`, and a stray `\endcode`, `\endraw`,
+  `\endomit`, `\endcompareswith`, `\endif`, or `\else` with nothing to close
+  is reported as unexpected. Fragments (`.qdocinc`) are exempt, since their
+  includer legitimately opens and closes blocks around them.
+- Stray `\end...` warnings are now governed by the `misplaced-command` rule,
+  as documented, instead of falling through to `invalid-argument`.
+
 ## 0.9.6
 
 - **Windows is now supported properly.** Opening a preview in a Qt checkout
