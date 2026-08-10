@@ -153,10 +153,8 @@ class ConfResolver {
      * Parses `confPath`, reusing the previous result while every file it read is
      * unchanged.
      */
-    parseCached(confPath, settings) {
-        const cached = this.parsed.get(confPath);
-        if (cached && this.stampsMatch(cached.stamps)) return cached;
-
+    /** The `$VAR` values the settings supply, with plausible derived defaults. */
+    resolveVariables(settings) {
         const variables = Object.assign({}, settings.configVars || {});
         if (settings.qtInstallDocs) variables.QT_INSTALL_DOCS = settings.qtInstallDocs;
         // Supply plausible defaults so Qt's global configs resolve even when the
@@ -167,8 +165,24 @@ class ConfResolver {
         if (variables.QT_VERSION && !variables.QT_VERSION_TAG) {
             variables.QT_VERSION_TAG = variables.QT_VERSION.replace(/\./g, '');
         }
+        return variables;
+    }
 
-        const config = parseConfig(confPath, { variables });
+    /**
+     * Parses `confPath` fresh, optionally reading the root file's text through
+     * `readFile` so an unsaved editor buffer can be linted. Never stored in the
+     * cache: a buffer-based parse under this path would carry disk-matching
+     * mtime stamps and silently serve every source-file lint until save.
+     */
+    parseStandalone(confPath, settings, readFile) {
+        return parseConfig(confPath, { variables: this.resolveVariables(settings), readFile });
+    }
+
+    parseCached(confPath, settings) {
+        const cached = this.parsed.get(confPath);
+        if (cached && this.stampsMatch(cached.stamps)) return cached;
+
+        const config = parseConfig(confPath, { variables: this.resolveVariables(settings) });
         const stamps = new Map();
         for (const file of config.files) stamps.set(file, mtimeOf(file));
 

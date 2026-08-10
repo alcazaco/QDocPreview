@@ -17,6 +17,7 @@ const { resolveLinks } = require('../render/anchors');
 const { Rules } = require('../doc/rules');
 const { isSuppressedWarning } = require('../doc/commands');
 const { findQuoteFile, findImageFile, findRawImageFile } = require('../doc/quoter');
+const { ownConfigProblems } = require('../extension-helpers');
 
 const VIEW_TYPE = 'qdocPreview.preview';
 
@@ -354,11 +355,16 @@ ${rendered.body}
             );
         }
 
-        // Every problem the configuration parser found, not a whitelisted couple.
-        // A malformed `.qdocconf` — a bad `include(`, a missing `=`, an unterminated
-        // string — is exactly what a preview should be complaining about, and those
-        // were previously dropped here.
-        const configProblems = context.problems || [];
+        // Every problem this `.qdocconf` holds, not a whitelisted couple: a bad
+        // `include(`, a missing `=`, an unterminated string are exactly what a preview
+        // should be complaining about, and those were previously dropped here.
+        //
+        // Only this file's own, though. The include chain reaches Qt's installed
+        // globals, and previewing a page in qtdoc listed seven problems from those
+        // against four of qtdoc's own — noise nobody editing the page can act on. The
+        // rest are reported against the files that hold them, in the Problems panel,
+        // when one of those files is open.
+        const configProblems = ownConfigProblems(context.problems, confPath);
         let detail = '';
         if (configProblems.length) {
             const items = configProblems

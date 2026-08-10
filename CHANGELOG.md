@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.9.7
+
+- **Opening a `.qdocconf` on its own now lints it** live as you type.
+
 
 - **Missing `\end...` commands are now caught for every block.** An unclosed
   `\list`, `\table`, `\div`, `\quotation`, `\legalese`, `\sidebar`,

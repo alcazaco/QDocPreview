@@ -97,6 +97,32 @@ function samePath(a, b, pathApi = path) {
 }
 
 /**
+ * The configuration problems that belong to `confPath` itself.
+ *
+ * A `.qdocconf` reaches most of its settings through `include()`, and what it
+ * pulls in is usually somebody else's file: Qt's installed globals, or qtbase's
+ * when the file being previewed lives in qtdoc. Those problems are real, but
+ * they are not this writer's to fix, and a module configuration routinely brings
+ * in more of them than it has of its own — enough to bury the ones that are.
+ * They are reported against the file that holds them instead, when that file is
+ * the one being looked at.
+ *
+ * A problem with no file recorded belongs to the root by construction, so it is
+ * kept.
+ *
+ * @param {Array<{file?: string}>} problems
+ * @param {string|undefined} confPath
+ * @param {typeof path} [pathApi]
+ */
+function ownConfigProblems(problems, confPath, pathApi = path) {
+    if (!confPath) return [];
+    const root = pathApi.normalize(confPath);
+    return (problems || []).filter(
+        (problem) => !problem.file || samePath(pathApi.normalize(problem.file), root, pathApi)
+    );
+}
+
+/**
  * Checks a file against the `qdocPreview.roots` setting. An entry may be an
  * absolute path, a path relative to `folderPath`, or a glob. An empty list means
  * "no restriction".
@@ -163,6 +189,7 @@ module.exports = {
     globMatches,
     isUnderPath,
     samePath,
+    ownConfigProblems,
     matchesAnyRoot,
     extensionCanHoldDoc,
     PREVIEWABLE_EXTENSIONS,

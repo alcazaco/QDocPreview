@@ -62,5 +62,18 @@
     "Unknown macro 'fontData'": 1,
     "Unknown macro 'macOs'": 1,
     "Unknown macro 'removeLast'": 1
+  },
+  "configWarnings": {
+    "Unknown configuration variable 'DocBook.extraFiles'": 1,
+    "Unknown configuration variable 'dita.metadata.default.audience'": 1,
+    "Unknown configuration variable 'dita.metadata.default.author'": 1,
+    "Unknown configuration variable 'dita.metadata.default.copyrholder'": 1,
+    "Unknown configuration variable 'dita.metadata.default.copyryear'": 1,
+    "Unknown configuration variable 'dita.metadata.default.permissions'": 1,
+    "Unknown configuration variable 'dita.metadata.default.publisher'": 1,
+    "Unknown configuration variable 'qhp.QtDoc.subprojects.examples.indexTitle'": 1,
+    "Unknown configuration variable 'qhp.QtDoc.subprojects.examples.selectors'": 1,
+    "Unknown configuration variable 'qhp.QtDoc.subprojects.examples.sortPages'": 1,
+    "Unknown configuration variable 'qhp.QtDoc.subprojects.examples.title'": 1
   }
 }

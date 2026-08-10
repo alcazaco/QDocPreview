@@ -25,6 +25,7 @@ const path = require('path');
 const { qtRoot, qtInstallDocs, isFixtureRoot, walk } = require('./document');
 const { MODULES } = require('./modules');
 const { main: render } = require('../render-cli.js');
+const { parseConfig } = require('../../src/config/confParser');
 
 const baselineFile = path.join(__dirname, 'baseline.json');
 
@@ -84,15 +85,47 @@ function main(argv) {
         );
     }
 
+    // The configurations get their own tally: render-cli counts only doc
+    // problems, so without this a new config rule would never move the
+    // baseline — and the sweep is the honest false-positive test for any rule.
+    // Problems are deduplicated by file, line and message because the module
+    // configurations share qtbase's global includes; messages have the tree's
+    // own path folded away so the baseline reads the same on any machine.
+    const configCounts = new Map();
+    const seenConfigProblems = new Set();
+    const confs = new Set(
+        MODULES.map(([, conf]) => path.join(root, conf)).filter((p) => fs.existsSync(p))
+    );
+    for (const confPath of confs) {
+        const config = parseConfig(confPath, {
+            variables: { QT_INSTALL_DOCS: process.env.QT_INSTALL_DOCS },
+        });
+        for (const problem of config.problems) {
+            const key = `${problem.file}:${problem.line}:${problem.message}`;
+            if (seenConfigProblems.has(key)) continue;
+            seenConfigProblems.add(key);
+            const message = problem.message.split(root).join('<root>');
+            configCounts.set(message, (configCounts.get(message) || 0) + 1);
+        }
+    }
+
     const seconds = ((Date.now() - started) / 1000).toFixed(1);
     console.log(`\n${files} files in ${seconds}s, ${crashes} crash(es)`);
     console.log(`${counts.size} distinct warnings; the 20 commonest:\n`);
     for (const [message, count] of sortedCounts(counts).slice(0, 20)) {
         console.log(`  ${String(count).padStart(5)}  ${message}`);
     }
+    console.log(`\n${confs.size} configurations, ${seenConfigProblems.size} problem(s):\n`);
+    for (const [message, count] of sortedCounts(configCounts)) {
+        console.log(`  ${String(count).padStart(5)}  ${message}`);
+    }
     if (crashes) console.log('\nA crash is always a bug in the extension, never in Qt.');
 
-    const measured = { modules, warnings: Object.fromEntries(sortedCounts(counts)) };
+    const measured = {
+        modules,
+        warnings: Object.fromEntries(sortedCounts(counts)),
+        configWarnings: Object.fromEntries(sortedCounts(configCounts)),
+    };
 
     if (update) {
         if (!fixtures) {
@@ -158,13 +191,15 @@ function compare(measured) {
         }
     }
 
-    for (const message of new Set([
-        ...Object.keys(baseline.warnings || {}),
-        ...Object.keys(measured.warnings),
-    ])) {
-        const was = (baseline.warnings || {})[message] || 0;
-        const now = measured.warnings[message] || 0;
-        if (was !== now) differences.push(`"${message}": ${was} -> ${now}`);
+    for (const section of ['warnings', 'configWarnings']) {
+        for (const message of new Set([
+            ...Object.keys(baseline[section] || {}),
+            ...Object.keys(measured[section]),
+        ])) {
+            const was = (baseline[section] || {})[message] || 0;
+            const now = measured[section][message] || 0;
+            if (was !== now) differences.push(`"${message}": ${was} -> ${now}`);
+        }
     }
 
     return differences;

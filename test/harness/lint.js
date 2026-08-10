@@ -8,10 +8,13 @@
  * Three things have to agree, and only a run through the real classes shows it:
  *
  *   1. the preview marks the bad markup where it occurs,
- *   2. the status bar summarises the configuration's own problems,
+ *   2. the status bar summarises the configuration's own problems — its own, not
+ *      those of the files it includes,
  *   3. the Problems panel gets the same complaints, on the right lines, at the
  *      levels the rules are configured for — including on the `.qdocconf` itself,
- *      which is a different file from the one being edited.
+ *      which is a different file from the one being edited,
+ *   4. an included configuration is reported only while it is the document being
+ *      linted, and stops being reported when it closes.
  *
  * Everything here is a fixture, so it runs anywhere, with no Qt checkout.
  */
@@ -23,10 +26,12 @@ installStub();
 const { PreviewPanel } = require('../../src/preview/panel.js');
 const { QDocLinter } = require('../../src/diagnostics.js');
 const { ConfResolver } = require('../../src/config/confResolver.js');
+const { ownConfigProblems } = require('../../src/extension-helpers.js');
 
 const project = path.join(fixtures, 'broken-project');
 const BROKEN_CONF = path.join(project, 'doc', 'broken.qdocconf');
 const RULES_CONF = path.join(project, 'doc', 'rules.qdocconf');
+const SHARED_CONF = path.join(project, 'doc', 'shared.qdocconf');
 const THING = path.join(project, 'src', 'thing.cpp');
 const RULES_SOURCE = path.join(project, 'src', 'rules.cpp');
 
@@ -58,9 +63,16 @@ async function previewSection() {
     const preview = new PreviewPanel({ extensionPath: repoRoot, subscriptions: [] }, resolver);
     const rendered = preview.renderContent(document, confPath, context, settings, webview);
 
+    const own = ownConfigProblems(context.problems, confPath);
     console.log(`configuration   : ${confPath ? path.basename(confPath) : 'none found'}`);
-    console.log(`config problems : ${context.problems.length}`);
-    for (const problem of context.problems) console.log(`  - ${problem.message}`);
+    console.log(`config problems : ${own.length} of ${context.problems.length} are its own`);
+    for (const problem of context.problems) {
+        const mine = own.includes(problem);
+        console.log(
+            `  ${mine ? '-' : 'x'} ${path.basename(problem.file || '?')}: ${problem.message}` +
+                `${mine ? '' : '   (included, not shown in the preview)'}`
+        );
+    }
 
     const inline = (rendered.body.match(/class="qdoc-bad /g) || []).length;
     const blocks = (rendered.body.match(/qdoc-bad-block/g) || []).length;
@@ -78,6 +90,10 @@ async function previewSection() {
     console.log('\nstatus bar');
     console.log(`  mentions the configuration : ${/configuration (issue|problem)/.test(rendered.status)}`);
     console.log(`  mentions markup warnings   : ${/markup warning/.test(rendered.status)}`);
+    // `shared.qdocconf` is included, not the configuration in effect, so its planted
+    // problem belongs to the Problems panel and not here.
+    const namesInclude = rendered.status.includes('sharedtypo');
+    console.log(`  names an included file's problem : ${namesInclude}`);
     console.log(`  text: ${rendered.status.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim()}`);
 
     // The lines it names have to be the lines the warnings are on. They were all
@@ -89,7 +105,8 @@ async function previewSection() {
         blocks,
         placeholders,
         lines,
-        configProblems: context.problems.length,
+        configProblems: own.length,
+        namesInclude,
     };
 }
 
@@ -139,20 +156,89 @@ async function rulesSection() {
     }
 }
 
+/**
+ * Both configurations include shared.qdocconf. Editing a page that one of them
+ * governs says nothing about it — it is not the configuration in effect, and its
+ * problems are not that page's to answer for. Opening the file itself is what
+ * reports them, once however many includers there are, and closing it again takes
+ * them away.
+ */
+async function includedConfigSection() {
+    console.log('\n### a shared include, reported only while it is open\n');
+    stubConfiguration({});
+    const resolver = new ConfResolver({
+        configsFor: async (uri) => [uri.fsPath.endsWith('rules.cpp') ? RULES_CONF : BROKEN_CONF],
+    });
+    const linter = new QDocLinter(resolver);
+    const published = new Map();
+    linter.collection.set = (uri, list) =>
+        published.set(path.basename(uri.fsPath || String(uri)), list);
+    linter.collection.delete = (uri) =>
+        published.delete(path.basename(uri.fsPath || String(uri)));
+    const sharedNow = () => published.get('shared.qdocconf') || [];
+
+    await linter.lint(openDocument(THING));
+    await linter.lint(openDocument(RULES_SOURCE));
+    const whileEditingPages = sharedNow().length;
+    console.log(`  while two pages that include it are linted : ${whileEditingPages}`);
+
+    await linter.lint(openDocument(SHARED_CONF));
+    const shared = sharedNow();
+    console.log(`  while the file itself is open               : ${shared.length}`);
+    for (const diagnostic of shared) {
+        console.log(
+            `    line ${diagnostic.range.start.line + 1} [${diagnostic.code}] ${diagnostic.message}`
+        );
+    }
+    const signatures = shared.map((d) => `${d.range.start.line}|${d.code}|${d.message}`);
+
+    linter.clear(openDocument(SHARED_CONF));
+    const afterClosing = sharedNow().length;
+    console.log(`  after closing it                           : ${afterClosing}`);
+
+    // The configuration each page is governed by stays reported, closing the shared
+    // include or not: that is the writer's own file.
+    const immediate = (published.get('broken.qdocconf') || []).length;
+    console.log(`  broken.qdocconf, its own problems          : ${immediate}`);
+
+    return {
+        whileEditingPages,
+        count: shared.length,
+        duplicated: signatures.length !== new Set(signatures).size,
+        afterClosing,
+        immediate,
+    };
+}
+
 async function main() {
     const preview = await previewSection();
     const published = await panelSection();
     await rulesSection();
+    const shared = await includedConfigSection();
 
     // The fixture is broken on purpose: silence would mean the harness stopped
     // exercising anything.
     const complaints = [...published.values()].flat().length;
     const failures = [];
     if (!preview.configProblems) failures.push('no configuration problems found in broken.qdocconf');
+    if (preview.namesInclude) {
+        failures.push("the preview named an included configuration's problem");
+    }
     if (!preview.inline && !preview.blocks) failures.push('no markup marked in the preview');
     if (!preview.placeholders) failures.push('no placeholders for the missing image and snippet');
     if (!complaints) failures.push('the Problems panel got nothing');
     if (published.size < 2) failures.push('nothing was reported against the .qdocconf itself');
+    if (shared.whileEditingPages) {
+        failures.push('the shared include was reported against pages that only include it');
+    }
+    if (!shared.count) failures.push('nothing was reported against the shared include when opened');
+    if (shared.duplicated) {
+        failures.push("the shared include's diagnostics were published more than once");
+    }
+    if (shared.afterClosing) failures.push('the shared include stayed reported after closing');
+    if (!shared.immediate) {
+        failures.push("closing the shared include took the pages' own configuration with it");
+    }
 
     // The status bar and the Problems panel describe the same file; they must agree
     // about where each warning is.

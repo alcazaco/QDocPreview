@@ -152,6 +152,25 @@ const RULES = [
             'these in, so this is usually a preview limitation rather than a fault in the ' +
             'documentation; set them under qdocPreview.configVars',
     },
+    {
+        id: 'config-unknown-variable',
+        level: 'info',
+        title:
+            'A configuration variable QDoc never reads, usually a typo. QDoc itself accepts ' +
+            'any key silently; custom variables expanded as $name elsewhere are accepted',
+    },
+    {
+        id: 'config-unknown-output-format',
+        level: 'warning',
+        title: 'An outputformats value no generator produces, so the build silently skips it',
+    },
+    {
+        id: 'config-invalid-regex',
+        level: 'warning',
+        title:
+            'An internalfilepatterns entry that reads as a regular expression but does not ' +
+            'compile, so QDoc drops the pattern',
+    },
 ];
 
 const BY_ID = new Map(RULES.map((r) => [r.id, r]));
@@ -191,6 +210,9 @@ const MESSAGE_RULES = [
     ],
     [/^Cannot find file or directory/, 'config-missing-path'],
     [/variable '.*' undefined/, 'config-undefined-variable'],
+    [/^Unknown configuration variable /, 'config-unknown-variable'],
+    [/^QDoc: Unknown output format /, 'config-unknown-output-format'],
+    [/^Invalid regex pattern in internalfilepatterns/, 'config-invalid-regex'],
     [
         /^Cannot open |^Expected '=' or|^Unexpected character|^Unterminated string|^Unexpected '='|^Bad include syntax|^Too many nested includes|^Cannot resolve \$/,
         'config-syntax',
