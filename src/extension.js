@@ -32,7 +32,12 @@ function activate(context) {
 
     /** Lints `document` when it is one we handle. */
     const lintIfRelevant = async (document, debounce) => {
-        if (!document || !(await canPreview(document, index, resolver))) return;
+        if (!document) return;
+        // A `.qdocconf` is linted as a configuration in its own right. It is
+        // not previewable, so it must not go through canPreview — and the file
+        // being a QDoc configuration is itself the Qt-related evidence the
+        // content gates exist to establish.
+        if (!isConfigFile(document) && !(await canPreview(document, index, resolver))) return;
         if (debounce) linter.schedule(document);
         else await linter.lint(document);
     };
@@ -265,6 +270,15 @@ async function canPreview(document, index, resolver) {
     // Without explicit roots, require the workspace folder to look Qt-related.
     const configs = await index.configsFor(document.uri);
     return configs.length > 0;
+}
+
+/** Whether `document` is a `.qdocconf` the linter should treat as its own subject. */
+function isConfigFile(document) {
+    return (
+        document.uri.scheme === 'file' &&
+        path.extname(document.fileName).toLowerCase() === '.qdocconf' &&
+        isUnderConfiguredRoot(document.uri)
+    );
 }
 
 /**

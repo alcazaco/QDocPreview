@@ -1,8 +1,12 @@
 include($QT_INSTALL_DOCS/global/qt-module-defaults.qdocconf)
 include(nonexistent-file.qdocconf)
+include(shared.qdocconf)
 project = Broken
 sourcedirs += ../src
 imagedirs += images
 exampledirs += ../snippets
+imagedir = also-images
+outputformats = HTLM
+internalfilepatterns = .*[
 badline without equals
 imagedirs "unterminated

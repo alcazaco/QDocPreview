@@ -87,6 +87,11 @@ const IMPLEMENTED = new Set(
         "Environment variable '%1' undefined",
         "Too many nested includes",
         "Cannot find file or directory: %1",
+        "QDoc: Unknown output format '%1'; skipping. Check for typos or ensure the corresponding generator is enabled in this QDoc build.",
+        // Also reported, but absent here because the scanner cannot see it:
+        // "Invalid regex pattern in internalfilepatterns: <p> - <err>" is a bare
+        // qWarning() in Config::getInternalFilePatternsCompiled(), not a
+        // Location::warning(). The extension adds the file and line QDoc lacks.
     ].map(normalize)
 );
 

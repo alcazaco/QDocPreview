@@ -25,9 +25,11 @@
  * stay inline placeholders and produce no diagnostic.
  */
 
+const fs = require('fs');
 const path = require('path');
 const vscode = require('vscode');
 const { extractDocBlocks, documentKind } = require('./doc/comments');
+const { samePath, ownConfigProblems } = require('./extension-helpers');
 const { parseDoc } = require('./doc/parser');
 const { Renderer } = require('./render/html');
 const { findQuoteFile, findImageFile } = require('./doc/quoter');
@@ -86,14 +88,25 @@ class QDocLinter {
         this.collection = vscode.languages.createDiagnosticCollection(SOURCE);
         this.timers = new Map();
         /**
-         * Problems belonging to `.qdocconf` files, kept per configuration so that one
-         * configuration's problems never erase another's when both include the same
-         * global file.
+         * Problems belonging to `.qdocconf` files, kept per *owner* — the document
+         * whose lint found them — so that one owner's problems never erase another's,
+         * and so closing a document takes only its own away.
+         *
+         * An owner key is `src:<uri>` for a source file, whose immediate
+         * configuration is reported alongside it, or `conf:<path>` for a `.qdocconf`
+         * open in the editor. The same file can have both: a configuration stays
+         * reported while a page it governs is open, even after the configuration
+         * itself is closed.
          * @type {Map<string, Map<string, {uri: any, diagnostics: vscode.Diagnostic[]}>>}
          */
         this.configProblems = new Map();
-        /** URIs currently carrying configuration diagnostics. */
-        this.configUris = new Set();
+        /**
+         * URIs currently carrying configuration diagnostics, keyed by
+         * `uri.toString()`. The Uri objects are kept so a file can be cleared after
+         * the owner that reported it is gone.
+         * @type {Map<string, any>}
+         */
+        this.configUris = new Map();
     }
 
     /**
@@ -101,12 +114,20 @@ class QDocLinter {
      * contains them. The parser records a file and line for each, so an unresolved
      * `$QT_INSTALL_DOCS`, a bad `include(`, a missing `=` or an unterminated string
      * lands on the offending line and is navigable from the Problems panel.
+     *
+     * Only what `confPath` itself holds: the files it includes are reported when one
+     * of them is the document being linted, so Qt's installed globals no longer
+     * arrive attached to every page in every module. A failed `include()` is
+     * recorded against the line that names the file, so the includer still hears
+     * about it.
+     *
+     * @param {string} owner see `configProblems`
      */
-    publishConfigProblems(confPath, problems, rules, spurious) {
+    publishConfigProblems(owner, confPath, problems, rules, spurious) {
         if (!confPath) return;
 
         const byUri = new Map();
-        for (const problem of problems || []) {
+        for (const problem of ownConfigProblems(problems, confPath)) {
             const rule = problem.rule || ruleForMessage(problem.message);
             const resolved = rules.resolve({
                 rule,
@@ -127,39 +148,89 @@ class QDocLinter {
             byUri.get(key).diagnostics.push(diagnostic);
         }
 
-        this.configProblems.set(confPath, byUri);
+        this.configProblems.set(owner, byUri);
         this.flushConfigProblems();
     }
 
-    /** Re-publishes the union across every configuration seen so far. */
+    /** The owner key for a document's own configuration problems. */
+    static ownerFor(document) {
+        return path.extname(document.fileName).toLowerCase() === '.qdocconf'
+            ? `conf:${document.uri.fsPath}`
+            : `src:${document.uri.toString()}`;
+    }
+
+    /**
+     * Re-publishes the union across every owner seen so far.
+     *
+     * Deduplicated: a `.qdocconf` open in the editor is often the immediate
+     * configuration of an open page too, so its problems arrive under both owners.
+     * The first occurrence wins, severity included — per-resource rule settings
+     * could differ, but one entry per problem beats two copies at slightly
+     * different levels.
+     */
     flushConfigProblems() {
         const union = new Map();
+        const seen = new Map();
         for (const byUri of this.configProblems.values()) {
             for (const [key, entry] of byUri) {
-                if (!union.has(key)) union.set(key, { uri: entry.uri, diagnostics: [] });
-                union.get(key).diagnostics.push(...entry.diagnostics);
+                if (!union.has(key)) {
+                    union.set(key, { uri: entry.uri, diagnostics: [] });
+                    seen.set(key, new Set());
+                }
+                for (const diagnostic of entry.diagnostics) {
+                    const signature =
+                        `${diagnostic.range.start.line}|${diagnostic.code}|` + diagnostic.message;
+                    if (seen.get(key).has(signature)) continue;
+                    seen.get(key).add(signature);
+                    union.get(key).diagnostics.push(diagnostic);
+                }
             }
         }
-        // Drop configuration files that no longer have anything wrong with them.
-        for (const key of this.configUris) {
-            if (!union.has(key)) {
-                const previous = this.findOwnedUri(key);
-                if (previous) this.collection.delete(previous);
-            }
+        // Drop configuration files nothing reports any more: fixed, or belonging to an
+        // owner that has gone away. The Uri is kept alongside the key because the
+        // owner that carried it may already have been deleted, and a diagnostic
+        // collection is cleared by Uri, not by string.
+        for (const [key, uri] of this.configUris) {
+            if (!union.has(key)) this.collection.delete(uri);
         }
-        this.configUris = new Set(union.keys());
+        this.configUris = new Map([...union].map(([key, entry]) => [key, entry.uri]));
         for (const entry of union.values()) {
             this.collection.set(entry.uri, entry.diagnostics);
         }
     }
 
-    /** Recovers a Uri object for a key we published earlier. */
-    findOwnedUri(key) {
-        for (const byUri of this.configProblems.values()) {
-            const entry = byUri.get(key);
-            if (entry) return entry.uri;
+    /**
+     * Lints an open `.qdocconf` in its own right, so the configuration's
+     * problems appear without a source file having to trigger a parse. The
+     * parse never enters the resolver's cache: an unsaved buffer stored under
+     * this path would carry disk-matching mtime stamps and silently feed every
+     * source-file lint until save.
+     */
+    async lintConfig(document, settings) {
+        const config = vscode.workspace.getConfiguration('qdocPreview', document.uri);
+        const confPath = document.uri.fsPath;
+        const owner = QDocLinter.ownerFor(document);
+        if (config.get('diagnostics.enabled') === false || config.get('diagnostics') === 'off') {
+            this.configProblems.delete(owner);
+            this.flushConfigProblems();
+            return;
         }
-        return null;
+        const rules = rulesFor(config);
+        const resolved = settings || {
+            qtInstallDocs: config.get('qtInstallDocs') || '',
+            configVars: config.get('configVars') || {},
+        };
+        // Lint what the editor shows: the buffer stands in for the root file,
+        // included files still come from disk.
+        const readFile = document.isDirty
+            ? (p) => (samePath(p, confPath) ? document.getText() : fs.readFileSync(p, 'utf8'))
+            : undefined;
+        const parsed = this.resolver.parseStandalone(confPath, resolved, readFile);
+        const problems = [
+            ...parsed.problems,
+            ...parsed.missingPaths(['imagedirs', 'exampledirs', 'sourcedirs', 'headerdirs']),
+        ];
+        this.publishConfigProblems(owner, confPath, problems, rules, parsed.spuriousPattern());
     }
 
     /** Debounced lint, for use while typing. */
@@ -176,9 +247,18 @@ class QDocLinter {
         );
     }
 
+    /**
+     * Forgets what a closed document reported.
+     *
+     * A `.qdocconf`'s problems are shown while it is open — that is what keeps
+     * another module's globals out of the way the rest of the time — so closing it
+     * takes them away, unless a page it governs is still open and reporting them
+     * under its own owner. `flushConfigProblems()` works that out; nothing else may
+     * delete a configuration's Uri, or an owner that still holds it would go quiet.
+     */
     clear(document) {
-        // A `.qdocconf` may be open in the editor; closing it must not discard the
-        // problems reported against it.
+        this.configProblems.delete(QDocLinter.ownerFor(document));
+        this.flushConfigProblems();
         if (this.configUris.has(document.uri.toString())) return;
         this.collection.delete(document.uri);
     }
@@ -189,9 +269,20 @@ class QDocLinter {
      * @param {object} settings
      */
     async lint(document, settings) {
+        // A `.qdocconf` is linted as a configuration, not as a source file:
+        // resolving it against a neighbouring configuration and then clearing
+        // its diagnostics is exactly the wrong thing on both counts.
+        if (path.extname(document.fileName).toLowerCase() === '.qdocconf') {
+            return this.lintConfig(document, settings);
+        }
         const config = vscode.workspace.getConfiguration('qdocPreview', document.uri);
+        const owner = QDocLinter.ownerFor(document);
         if (config.get('diagnostics.enabled') === false || config.get('diagnostics') === 'off') {
             this.collection.delete(document.uri);
+            // The configuration this page reported goes with it; leaving it published
+            // would outlive the setting that asked for it.
+            this.configProblems.delete(owner);
+            this.flushConfigProblems();
             return;
         }
         const rules = rulesFor(config);
@@ -214,8 +305,10 @@ class QDocLinter {
         const blocks = extractDocBlocks(text, { wholeFileIsDoc: kind.wholeFileIsDoc });
 
         // Problems in the `.qdocconf` itself belong to the configuration file, not
-        // to whatever source file happened to trigger the parse.
-        this.publishConfigProblems(confPath, context.problems, rules, context.spurious);
+        // to whatever source file happened to trigger the parse. Only the immediate
+        // one: the globals it includes are somebody else's, and they are reported
+        // when one of them is the file being edited.
+        this.publishConfigProblems(owner, confPath, context.problems, rules, context.spurious);
 
         /** @type {vscode.Diagnostic[]} */
         const diagnostics = [];

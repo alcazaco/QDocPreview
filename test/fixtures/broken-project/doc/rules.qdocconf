@@ -1,3 +1,4 @@
+include(shared.qdocconf)
 project = RuleTest
 sourcedirs += ../src
 imagedirs += images

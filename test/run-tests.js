@@ -18,6 +18,7 @@ const path = require('path');
 const vm = require('vm');
 
 const { parseConfig, expandKey, wildcardMatches } = require('../src/config/confParser');
+const { nearestName } = require('../src/config/confVars');
 const { buildMacroTable, numParams } = require('../src/doc/macros');
 const {
     extractDocBlocks,
@@ -50,6 +51,7 @@ const {
     globMatches,
     isUnderPath,
     samePath,
+    ownConfigProblems,
     matchesAnyRoot,
     extensionCanHoldDoc,
 } = require('../src/extension-helpers');
@@ -144,14 +146,14 @@ test('assignment, append and comments', () => {
             'project = Demo',
             'sourcedirs = one',
             'sourcedirs += two',
-            'replaced = first',
-            'replaced = second',
+            'version = first',
+            'version = second',
         ].join('\n'),
     });
     const c = parseConfig(path.join(dir, 'p.qdocconf'));
     assert.strictEqual(c.value('project'), 'Demo');
     assert.deepStrictEqual(c.values('sourcedirs'), ['one', 'two']);
-    assert.deepStrictEqual(c.values('replaced'), ['second']);
+    assert.deepStrictEqual(c.values('version'), ['second']);
     assert.strictEqual(c.problems.length, 0);
 });
 
@@ -343,6 +345,202 @@ test('a value is every segment joined, as ConfigVar::asString does', () => {
     // An undeclared key is still distinguishable from an empty one.
     assert.strictEqual(c.value('nosuchkey', 'fallback'), 'fallback');
     assert.deepStrictEqual(c.values('joined'), ['first\n', 'second', 'third\n']);
+});
+
+// ------------------------------------------------------------- config lint
+
+group('config lint');
+
+/** The problems checkConfig raised, as [rule, message] pairs. */
+function configLint(files, options) {
+    const dir = fixture(files);
+    const c = parseConfig(path.join(dir, 'p.qdocconf'), options);
+    return c;
+}
+
+test('a misspelt key is reported with a suggestion at its line', () => {
+    const c = configLint({ 'p.qdocconf': 'project = X\nprojct = Y\n' });
+    assert.strictEqual(c.problems.length, 1);
+    assert.strictEqual(
+        c.problems[0].message,
+        "Unknown configuration variable 'projct'. Maybe you meant 'project'?"
+    );
+    assert.strictEqual(c.problems[0].rule, 'config-unknown-variable');
+    assert.strictEqual(c.problems[0].line, 2);
+    assert.ok(c.problems[0].file.endsWith('p.qdocconf'));
+});
+
+test('a key with an empty value is still located', () => {
+    // `typoo =` stores no entries, so the location comes from keyLocations.
+    const c = configLint({ 'p.qdocconf': 'project = X\n\ntypoo =\n' });
+    assert.strictEqual(c.problems.length, 1);
+    assert.match(c.problems[0].message, /^Unknown configuration variable 'typoo'/);
+    assert.strictEqual(c.problems[0].line, 3);
+});
+
+test('nearestName keeps QDoc\'s suggestion gates', () => {
+    // editdistance.cpp:40-70: first character must match, unique winner only,
+    // at most two edits, combined length at least five.
+    assert.strictEqual(nearestName('projct', ['project', 'preliminary']), 'project');
+    assert.strictEqual(nearestName('xroject', ['project']), ''); // first char
+    assert.strictEqual(nearestName('pro', ['prq', 'prx']), ''); // tie
+    assert.strictEqual(nearestName('pandemonium', ['project']), ''); // distance > 2
+    assert.strictEqual(nearestName('ab', ['ab']), ''); // combined length < 5
+});
+
+test('dotted families with declared middle segments are accepted', () => {
+    const c = configLint({
+        'p.qdocconf': [
+            'qhp.projects = MyProj',
+            'qhp.MyProj.namespace = org.example',
+            'qhp.MyProj.virtualFolder = ex',
+            'qhp.MyProj.customFilters.Anything.name = F',
+            'qhp.MyProj.customFilters.Anything.filterAttributes = a b',
+            'qhp.MyProj.subprojects = classes',
+            'qhp.MyProj.subprojects.classes.title = Classes',
+            'qhp.MyProj.subprojects.classes.selectors = class',
+            'qhp.MyProj.subprojects.classes.sortPages = true',
+            'navigation.toctitles.inclusive = true',
+            'macro.mine = x',
+            'macro.mine.HTML = y',
+            'macro.mine.match = z',
+            'formatting.tt.HTML = "a\\1b"',
+            'ignoresince.Anything = 1.0',
+            'outputprefixes = QML',
+            'outputprefixes.QML = uic-',
+            '',
+        ].join('\n'),
+    });
+    assert.deepStrictEqual(c.problems, []);
+});
+
+test('a family key whose middle segment was never declared is reported', () => {
+    const c = configLint({
+        'p.qdocconf': [
+            'qhp.projects = MyProj',
+            'qhp.MyProj.subprojects = classes',
+            // The project and subproject QDoc iterates come from the value
+            // lists; these three are silently dead (helpprojectwriter.cpp:51-93).
+            'qhp.Other.namespace = nope',
+            'qhp.MyProj.subprojects.examples.title = dead',
+            'outputprefixes.CPP = x',
+            '',
+        ].join('\n'),
+    });
+    assert.deepStrictEqual(
+        c.problems.map((p) => [p.rule, p.line]),
+        [
+            ['config-unknown-variable', 3],
+            ['config-unknown-variable', 4],
+            ['config-unknown-variable', 5],
+        ]
+    );
+});
+
+test('manifestmeta filters may come from an included file', () => {
+    // quickcontrols writes manifestmeta.highlighted.names while the filter list
+    // lives in qtbase's shared include; the check sees the loaded union.
+    const c = configLint({
+        'global.qdocconf': 'manifestmeta.filters = highlighted thumbnail\n',
+        'p.qdocconf': [
+            'include(global.qdocconf)',
+            'manifestmeta.highlighted.names = "QtCore/x"',
+            'manifestmeta.bogus.names = y',
+            '',
+        ].join('\n'),
+    });
+    assert.strictEqual(c.problems.length, 1);
+    assert.match(c.problems[0].message, /'manifestmeta\.bogus\.names'/);
+});
+
+test('a brace-expanded key is checked per expansion', () => {
+    // qtquick.qdocconf writes exactly this; only the DocBook half is dead
+    // (DocBook uses .extraimages, extraFiles exists only under qhp).
+    const c = configLint({ 'p.qdocconf': '{HTML.extraimages,DocBook.extraFiles} += x\n' });
+    assert.strictEqual(c.problems.length, 1);
+    assert.match(c.problems[0].message, /'DocBook\.extraFiles'/);
+});
+
+test('custom variables referenced as $name are accepted', () => {
+    const c = configLint({
+        'sub/x.qdocconf': 'project = P\n',
+        'p.qdocconf': [
+            'componenturl = https://example.com',
+            'url = ${componenturl}/doc',
+            'MYVAR = sub',
+            'include($MYVAR/x.qdocconf)',
+            'neverused = orphan',
+            '',
+        ].join('\n'),
+    });
+    // `componenturl` and `MYVAR` are referenced; only the orphan is unknown.
+    // (The include's own "Cannot resolve" problem is about expansion, not keys:
+    // include() reads external variables only, as QDoc does.)
+    const unknown = c.problems.filter((p) => p.rule === 'config-unknown-variable');
+    assert.strictEqual(unknown.length, 1);
+    assert.match(unknown[0].message, /'neverused'/);
+});
+
+test('build and caller-supplied variables may be defined as keys', () => {
+    const c = configLint(
+        { 'p.qdocconf': 'QT_VER = 6.9\nMINE = x\nversionsym = $QT_VER\n' },
+        { variables: { MINE: 'y' } }
+    );
+    assert.deepStrictEqual(c.problems, []);
+});
+
+test('documented-but-dead variables are accepted', () => {
+    // outputencoding, generateindex and HTML.style appear in the qdocconf manual
+    // but no code reads them; someone who followed the manual is not at fault.
+    const c = configLint({
+        'p.qdocconf':
+            'outputencoding = UTF-8\ngenerateindex = true\nHTML.style = x\n' +
+            'overloadedsignalstarget = y\nusealttextastitle = true\n',
+    });
+    assert.deepStrictEqual(c.problems, []);
+});
+
+test('unknown output formats are reported per value', () => {
+    const c = configLint({
+        'p.qdocconf': 'outputformats = HTML WebXML DocBook TemplateFoo HTLM html\n',
+    });
+    assert.deepStrictEqual(
+        c.problems.map((p) => p.rule),
+        ['config-unknown-output-format', 'config-unknown-output-format']
+    );
+    // main.cpp:697 wording, and the generator lookup is case-sensitive.
+    assert.match(c.problems[0].message, /^QDoc: Unknown output format 'HTLM'; skipping\./);
+    assert.match(c.problems[1].message, /'html'/);
+});
+
+test('template format keys need the format configured', () => {
+    const with_ = configLint({
+        'p.qdocconf': 'outputformats = TemplateSphinx\nTemplateSphinx.extension = rst\n',
+    });
+    assert.deepStrictEqual(with_.problems, []);
+    const without = configLint({ 'p.qdocconf': 'TemplateSphinx.extension = rst\n' });
+    assert.strictEqual(without.problems.length, 1);
+    assert.match(without.problems[0].message, /'TemplateSphinx\.extension'/);
+});
+
+test('internalfilepatterns follows QDoc\'s regex-vs-glob split', () => {
+    // config.cpp:1503: `.*`/`.+`/`.{`, an escaped `.*?`, or `^$[]{}()|+` means
+    // regex; a remaining `*`/`?` means glob, which QDoc never validates.
+    const c = configLint({
+        'p.qdocconf': [
+            'internalfilepatterns = .*[', // regex, broken -> reported
+            'internalfilepatterns += foo?bar', // glob -> never validated
+            'internalfilepatterns += plain.cpp', // exact -> never validated
+            'internalfilepatterns += a+b', // regex via `+`, valid
+            'internalfilepatterns += *_p.h', // glob
+            'internalfilepatterns += "^((?!x).)*_p.h$"', // regex, valid
+            '',
+        ].join('\n'),
+    });
+    assert.strictEqual(c.problems.length, 1);
+    assert.strictEqual(c.problems[0].rule, 'config-invalid-regex');
+    assert.match(c.problems[0].message, /^Invalid regex pattern in internalfilepatterns: \.\*\[/);
+    assert.strictEqual(c.problems[0].line, 1);
 });
 
 // ----------------------------------------------------------------- macros
@@ -2306,6 +2504,9 @@ test('every message the linter can emit maps to a real rule', () => {
         'file not found in exampledirs: a.cpp',
         "Cannot find qdoc include file 'x'",
         'Cannot find file or directory: images',
+        "Unknown configuration variable 'projct'. Maybe you meant 'project'?",
+        "QDoc: Unknown output format 'HTLM'; skipping. Check for typos or ensure the corresponding generator is enabled in this QDoc build.",
+        'Invalid regex pattern in internalfilepatterns: .*[ - Unterminated character class',
         "Unexpected character '@' at beginning of line",
         "Command '\\li' outside of '\\list' and '\\table'",
         "Cannot use '\\row' outside of '\\table'",
@@ -2339,6 +2540,10 @@ test('messages are mapped to the rule that describes them', () => {
         // Config messages keep precedence over the misplaced-command pattern.
         ["Unexpected '='", 'config-syntax'],
         ["Unexpected character '@' at beginning of line", 'config-syntax'],
+        ["Unknown configuration variable 'sourcedir'. Maybe you meant 'sourcedirs'?", 'config-unknown-variable'],
+        ["QDoc: Unknown output format 'DITAXML'; skipping. Check for typos or ensure the corresponding generator is enabled in this QDoc build.", 'config-unknown-output-format'],
+        // Distinct from quote-command's "Invalid regular expression" pattern.
+        ['Invalid regex pattern in internalfilepatterns: .*[ - Unterminated character class', 'config-invalid-regex'],
     ];
     for (const [message, id] of expected) {
         assert.strictEqual(ruleForMessage(message), id, message);
@@ -2912,16 +3117,16 @@ test('a CRLF .qdocconf parses exactly as its LF form', () => {
         'project = QtCore',
         'sourcedirs = ../src ../gen',
         'macro.foo = "b a r"',
-        'empty =',
+        'codeprefix =',
         '# a comment',
-        'after = ok',
+        'url = ok',
         '',
     ].join('\n');
     const lf = fixture({ 'p.qdocconf': text });
     const crlf = fixture({ 'p.qdocconf': text.replace(/\n/g, '\r\n') });
     const a = parseConfig(path.join(lf, 'p.qdocconf'));
     const b = parseConfig(path.join(crlf, 'p.qdocconf'));
-    for (const key of ['project', 'sourcedirs', 'macro.foo', 'empty', 'after']) {
+    for (const key of ['project', 'sourcedirs', 'macro.foo', 'codeprefix', 'url']) {
         assert.strictEqual(b.value(key), a.value(key), key);
     }
     assert.strictEqual(b.problems.length, 0);
@@ -2957,6 +3162,42 @@ test('paths compare case-insensitively on Windows, sensitively elsewhere', () =>
     // the letter, path.win32.resolve keeps the case the .qdocconf wrote.
     assert.ok(isUnderPath('C:\\Qt\\src', 'c:\\qt\\src\\corelib\\qstring.cpp', path.win32));
     assert.ok(!isUnderPath('/a/src', '/a/SRC/x.cpp', path.posix));
+});
+
+test('only the configuration in effect keeps its problems for the preview', () => {
+    // A module configuration includes Qt's globals, and previewing a page in qtdoc
+    // listed seven problems out of those against four of qtdoc's own. The rest are
+    // reported against the files that hold them, when one of those is open.
+    const problems = [
+        { file: '/qt/qtdoc/doc/config/qtdoc.qdocconf', message: 'mine' },
+        { file: '/qt/Docs/global/config.qdocconf', message: "somebody else's" },
+        { message: 'no file recorded, so the root owns it' },
+    ];
+    const own = ownConfigProblems(problems, '/qt/qtdoc/doc/config/qtdoc.qdocconf');
+    assert.deepStrictEqual(
+        own.map((p) => p.message),
+        ['mine', 'no file recorded, so the root owns it']
+    );
+    // `.` and `..` segments: an `include()` resolved relative to the includer arrives
+    // spelled differently from the path the index handed over.
+    assert.strictEqual(
+        ownConfigProblems(
+            [{ file: '/qt/qtdoc/doc/./config/../config/qtdoc.qdocconf', message: 'mine' }],
+            '/qt/qtdoc/doc/config/qtdoc.qdocconf'
+        ).length,
+        1
+    );
+    // Windows folds case, so a drive letter spelled either way is the same file.
+    assert.strictEqual(
+        ownConfigProblems(
+            [{ file: 'C:\\Qt\\qtdoc\\doc\\qtdoc.qdocconf', message: 'mine' }],
+            'c:\\qt\\qtdoc\\doc\\qtdoc.qdocconf',
+            path.win32
+        ).length,
+        1
+    );
+    // No configuration found at all: the status bar says so on its own.
+    assert.deepStrictEqual(ownConfigProblems(problems, undefined), []);
 });
 
 test('a wildcard does not cross a Windows separator, and folds case', () => {

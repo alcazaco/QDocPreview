@@ -27,6 +27,7 @@
 const fs = require('fs');
 const path = require('path');
 const { isUnderPath, samePath } = require('../extension-helpers');
+const { checkConfig } = require('./confVars');
 
 const MAX_INCLUDE_DEPTH = 20;
 
@@ -176,6 +177,21 @@ class QdocConfig {
          * @type {Map<string, string[]>}
          */
         this.expandedIn = new Map();
+        /**
+         * Every name referenced as `$name`/`${name}` in a value or an `include()`
+         * line. A key defined only to be expanded elsewhere is a legitimate custom
+         * variable — qtbase's `componenturl` is one — so the unknown-variable
+         * check accepts anything named here. Expansion order does not matter in a
+         * qdocconf, so the reference may precede the definition.
+         * @type {Set<string>}
+         */
+        this.referencedVars = new Set();
+        /**
+         * Where each key was last assigned, for problems about keys whose entry
+         * list is empty (`key =` with no value stores no entries).
+         * @type {Map<string, {file: string, line: number}>}
+         */
+        this.keyLocations = new Map();
     }
 
     set(key, values, replace) {
@@ -489,6 +505,7 @@ function parseConfig(rootFile, options = {}) {
                         let name = '';
                         while (i < buf.length && /[0-9A-Za-z_]/.test(buf[i])) name += buf[i++];
                         if (name) {
+                            config.referencedVars.add(name);
                             const val = lookup(name);
                             if (val === undefined) unresolved = name;
                             else target += val;
@@ -614,6 +631,7 @@ function parseConfig(rootFile, options = {}) {
                     }
                     if (name) {
                         if (!usedVariables.includes(name)) usedVariables.push(name);
+                        config.referencedVars.add(name);
                         const val = lookup(name);
                         if (val === undefined) {
                             // It may still be a key of this configuration, declared
@@ -656,6 +674,7 @@ function parseConfig(rootFile, options = {}) {
                     const seen = config.expandedIn.get(key) || [];
                     config.expandedIn.set(key, [...new Set([...seen, ...usedVariables])]);
                 }
+                config.keyLocations.set(key, { file, line: keyLine });
                 config.set(
                     key,
                     rhs.map((v) => ({ value: v, dir: baseDir, file, line: keyLine })),
@@ -667,6 +686,7 @@ function parseConfig(rootFile, options = {}) {
 
     load(rootFile, 0, null);
     expandPending(config);
+    checkConfig(config, { variables, buildVariables: BUILD_VARIABLES });
     return config;
 }
 
