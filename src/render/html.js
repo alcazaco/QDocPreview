@@ -15,7 +15,7 @@
 const { slugify } = require('../doc/parser');
 const { TOPIC_TITLES } = require('../doc/commands');
 const { resolveQuote } = require('../doc/quoter');
-const { AnchorIndex, keysForTopic, canonicalName, nameKeys } = require('./anchors');
+const { AnchorIndex, keysForTopic, canonicalName, targetName, nameKeys } = require('./anchors');
 const { ruleForMessage } = require('../doc/rules');
 
 function escapeHtml(text) {
@@ -84,6 +84,16 @@ class Renderer {
         this.quoteSegments = new WeakMap();
         /** Failures already reported for a session, by reason. @type {WeakMap<object, Set<string>>} */
         this.reportedQuoteFailures = new WeakMap();
+        /**
+         * The `\inqmlmodule` most recently seen on this page. A QML member's
+         * deprecation note names its logical module, which QDoc reads off the type's
+         * node; here the type's comment precedes its members in the same file, so
+         * the last module named is the one the member belongs to. Cross-block state:
+         * it carries only when one renderer renders the whole file, which both the
+         * preview and the linter do.
+         * @type {string|null}
+         */
+        this.lastQmlModule = null;
     }
 
     /**
@@ -106,13 +116,33 @@ class Renderer {
         this.parameterOffsets = new Map();
         this.currentBlockLine = doc.line || 0;
 
+        if (doc.metas.has('inqmlmodule')) {
+            const name = (doc.metas.get('inqmlmodule')[0] || '').split(/\s+/)[0];
+            if (name) this.lastQmlModule = name;
+        }
+
         if (this.ctx.showTopicHeaders) parts.push(this.renderTopicHeader(doc));
         parts.push(this.renderMetaBadges(doc));
+        // QDoc's deprecation note opens a member's detailed documentation
+        // (generateDetailedMember runs generateStatus before generateBody), but on a
+        // type's page it follows the brief and the requisites table
+        // (generateCppReferencePage). So: before the brief for a member, after it
+        // for everything page-shaped.
+        const deprecation = this.renderDeprecationNote(doc);
+        const command = doc.topics.length ? doc.topics[0].command : null;
+        const noteFirst = !command || DEPRECATION_MEMBER_TOPICS.has(command);
+        if (deprecation && noteFirst) parts.push(deprecation);
         if (doc.brief && doc.brief.length) {
             parts.push(`<p class="qdoc-brief">${this.inline(doc.brief)}</p>`);
             this.checkBrief(doc);
         }
+        if (deprecation && !noteFirst) parts.push(deprecation);
         parts.push(this.blocks(doc.body));
+        // Every `\sa` in the comment feeds one list, printed after the body: QDoc
+        // keeps them in `DocPrivate::m_alsoList` rather than in the atom stream, and
+        // `generateAlsoList()` runs at the end of the member's output.
+        const seeAlso = this.renderSeeAlso(doc);
+        if (seeAlso) parts.push(seeAlso);
         this.checkSeeAlso(doc);
         this.checkDocumentedParameters(doc);
         parts.push('</section>');
@@ -123,17 +153,84 @@ class Renderer {
      * QDoc appends a full stop to a `\brief` that lacks one and warns about it
      * (`htmlgenerator.cpp`). Only `.` satisfies it, so a brief ending in `!` or `?`
      * is reported too — which is what the build does.
+     *
+     * Only for the topics whose brief a build actually looks at; see
+     * `BRIEF_CHECKED_TOPICS`.
      */
     checkBrief(doc) {
+        if (!(doc.topics || []).some((topic) => BRIEF_CHECKED_TOPICS.has(topic.command))) return;
         const text = plainText(doc.brief);
         if (!text || text.endsWith('.')) return;
         this.report("'\\brief' statement does not end with a full stop.", doc.briefOffset, 'warning');
     }
 
-    /** A `\sa` entry pointing at the thing being documented adds nothing. */
+    /**
+     * The one "See also" list a comment produces, however many `\sa` commands wrote
+     * it.
+     *
+     * QDoc never puts a `\sa` entry into the body: `parseAlso()` appends each one to
+     * the comment's single `m_alsoList`, and `generateAlsoList()` prints the lot as
+     * one paragraph once the body is done. So three `\sa` lines read "See also A, B,
+     * and C." rather than three lists of one.
+     *
+     * Duplicates go by the target as written, first occurrence winning, which is what
+     * `QSet<QString> used` does — so `\sa foo` beside `\sa foo()` really is two
+     * entries in a build's output as well.
+     */
+    renderSeeAlso(doc) {
+        const entries = [];
+        const seen = new Set();
+        for (const node of seeAlsoNodes(doc)) {
+            for (const link of node.links) {
+                if (seen.has(link.target)) continue;
+                seen.add(link.target);
+                entries.push(link);
+            }
+        }
+        if (!entries.length) return '';
+
+        // `TextUtils::separator()` follows each entry, outside the link, and supplies
+        // the closing full stop: two entries read "A and B." and three "A, B, and C.".
+        const links = entries
+            .map(
+                (link, i) =>
+                    this.link(link.target, escapeHtml(link.text || link.target)) +
+                    listSeparator(i, entries.length)
+            )
+            .join('');
+        return `<p class="qdoc-seealso"><span class="qdoc-seealso-label">See also</span> ${links}</p>`;
+    }
+
+    /**
+     * A `\sa` entry pointing at the thing being documented adds nothing.
+     *
+     * QDoc decides "self" by resolving the target and comparing node pointers
+     * (`generateAlsoList()`), so a target only counts as self when a build would
+     * resolve it to this very node. Cases that read alike but resolve elsewhere:
+     *
+     *   - A target carrying a parameter list names one particular overload
+     *     (`findFunctionNode()` matches the signature exactly), and which overload
+     *     this comment documents cannot be told without a real C++ parser.
+     *   - An `\overload` block documents a non-primary overload, so a bare target
+     *     resolves to the *primary* rather than to this node.
+     *   - When the documented signature takes parameters, a bare target names the
+     *     parameterless overload: `\sa verbosity()` under `QDebug::verbosity(int)`
+     *     means the getter. With parameter-list targets already excluded above,
+     *     this leaves nothing to check, hence the early return.
+     *   - A `\property`'s accessor is a function and the property is not, so a
+     *     paren'd target is never the property itself: `\sa sizePolicy()` under
+     *     `\property QGraphicsWidget::sizePolicy` points at the getter.
+     */
     checkSeeAlso(doc) {
+        if ((doc.metas || new Map()).has('overload')) return;
+
         const own = new Set();
+        let documentsAProperty = false;
+        let takesParameters = false;
         for (const topic of doc.topics || []) {
+            const isProperty = PROPERTY_TOPICS.has(topic.command);
+            if (isProperty) documentsAProperty = true;
+            if (hasParameterList(topic.arg)) takesParameters = true;
             const canonical = canonicalName(
                 topic.command === 'qmlproperty' || topic.command === 'qmlattachedproperty'
                     ? topic.arg.replace(/^\S+\s+/, '')
@@ -142,20 +239,24 @@ class Renderer {
             if (canonical) for (const key of nameKeys(canonical)) own.add(key);
         }
         if (!own.size) return;
+        if (takesParameters) return;
 
-        const walk = (nodes) => {
-            for (const node of nodes || []) {
-                if (node.type === 'seealso') {
-                    for (const link of node.links) {
-                        if (own.has(canonicalName(link.target))) {
-                            this.report(`Redundant link to self in \\sa command for ${link.target}`, node.offset, 'warning');
-                        }
-                    }
+        for (const node of seeAlsoNodes(doc)) {
+            for (const link of node.links) {
+                const target = link.target;
+                if (hasParameterList(target)) continue;
+                if (documentsAProperty && namesAFunction(target)) continue;
+                // `targetName`, not `canonicalName`: a target is looked up whole,
+                // so a page title must not be reduced to its last word.
+                if (own.has(targetName(target))) {
+                    this.report(
+                        `Redundant link to self in \\sa command for ${target}`,
+                        node.offset,
+                        'warning'
+                    );
                 }
-                if (node.children) walk(node.children);
             }
-        };
-        walk(doc.body);
+        }
     }
 
     /**
@@ -166,14 +267,33 @@ class Renderer {
      */
     checkDocumentedParameters(doc) {
         if (!this.documentedParameters.size) return;
+        // Overloads documented together describe all of them at once, so the names
+        // belong to the whole set rather than to any one signature: qlatin1stringview
+        // documents six `lastIndexOf` overloads in one comment and names `str`, `l1`,
+        // `ch` and `from` between them. QDoc gives every topic past the first a
+        // `SharedCommentNode` (cppcodeparser.cpp, `sharedNodes.size() > 1`) and skips
+        // this whole family of warnings for one — `} else if
+        // (!node->isSharingComment())` in generator.cpp — so checking the first
+        // signature alone raised sixteen warnings in that one file, every one of them
+        // about a parameter that exists.
+        if ((doc.topics || []).length > 1) return;
 
-        const signature = signatureFor(doc);
-        if (!signature) return;
+        const found = signatureFor(doc);
+        if (!found) return;
+        const { signature, namesFromText } = found;
         // Templates, variadics and function-pointer parameters need a real C++
         // parser. Attempting them produced nonsense owners such as `Model>::data()`
         // and a flood of false reports, so anything that complex is left alone.
         if (/[<>]|\.\.\.|\(\s*\*/.test(signature)) return;
-        const allowed = parameterNames(signature);
+        const { names: allowed, unnamed } = parameterNames(signature, namesFromText);
+        // An unnamed parameter does not mean the function has no name for it: QDoc
+        // takes the names off the *header* declaration, refusing to overwrite one with
+        // an empty name (clangcodeparser.cpp), and a `\fn` signature's own names are
+        // not authoritative. So `\fn QMargins operator/(const QMargins &, qreal)`
+        // documents `\a margins` and `\a divisor` quite correctly — the header names
+        // them. Where a name is out of reach, say nothing rather than report against
+        // half a picture.
+        if (unnamed) return;
         // An empty parameter list may mean the signature was not parseable, so only
         // report when some names were recognised.
         if (!allowed.size) return;
@@ -341,6 +461,58 @@ class Renderer {
         );
     }
 
+    /**
+     * The paragraph QDoc writes for a `\deprecated` or `\obsolete` thing:
+     *
+     *   This <type> is deprecated[ since [<module> ]<version>]. We strongly advise
+     *   against using it in new code.
+     *
+     * Assembled in `Generator::generateStatus()` as a bare paragraph — no
+     * admonition, no class; the `qdoc-deprecation` class here is only a styling
+     * hook. Aggregates (classes, namespaces, QML types) get the sentence in bold,
+     * everything else plain — modules and pages are not aggregates, and their
+     * notes really do render unbolded.
+     *
+     * QDoc names QML things' logical module before the version ("since QtQml
+     * 6.4"); see `lastQmlModule` for how the preview finds it.
+     */
+    renderDeprecationNote(doc) {
+        if (!doc.metas.has('deprecated')) return '';
+        const topic = doc.topics.length ? doc.topics[0] : null;
+
+        // `Generator::typeString()` on the topicless path: the comment documents
+        // the declaration that follows, which Clang would type. Read its shape
+        // the way `signatureFor` does.
+        let type;
+        if (topic) {
+            type = DEPRECATION_TYPE_STRINGS.get(topic.command) || 'documentation';
+        } else if (doc.followingDeclaration) {
+            const decl = doc.followingDeclaration;
+            type = decl.includes('(') ? 'function' : /^enum\b/.test(decl) ? 'enum' : 'variable';
+        } else {
+            type = 'documentation';
+        }
+
+        let since = '';
+        const version = (doc.metas.get('deprecated') || [])[0] || '';
+        if (version) {
+            let module = '';
+            if (topic && topic.command.startsWith('qml')) {
+                module =
+                    topic.command === 'qmlmodule'
+                        ? topic.arg.split(/\s+/)[0]
+                        : this.lastQmlModule || '';
+            }
+            since = ` since ${module ? `${module} ` : ''}${version}`;
+        }
+
+        const sentence = escapeHtml(
+            `This ${type} is deprecated${since}. We strongly advise against using it in new code.`
+        );
+        const bold = topic && AGGREGATE_TOPICS.has(topic.command);
+        return `<p class="qdoc-deprecation">${bold ? `<b>${sentence}</b>` : sentence}</p>`;
+    }
+
     // ------------------------------------------------------------ block level
 
     blocks(nodes) {
@@ -420,20 +592,10 @@ class Renderer {
             case 'caption':
                 return `<p class="qdoc-caption">${escapeHtml(node.text)}</p>`;
 
-            case 'seealso': {
-                // `Generator::generateAlsoList()` appends `TextUtils::separator()` after
-                // each entry, outside the link, and the closing full stop comes from it
-                // too — so two entries read "A and B." and three "A, B, and C.".
-                const count = node.links.length;
-                const links = node.links
-                    .map(
-                        (l, i) =>
-                            this.link(l.target, escapeHtml(l.text || l.target)) +
-                            listSeparator(i, count)
-                    )
-                    .join('');
-                return `<p class="qdoc-seealso"><span class="qdoc-seealso-label">See also</span> ${links}</p>`;
-            }
+            case 'seealso':
+                // Rendered once for the whole comment, by `renderSeeAlso`, after the
+                // body — never here, wherever the command happens to sit.
+                return '';
 
             case 'toc':
                 // `\toc`..`\endtoc` feeds the project-wide `<project>_toc.xml`;
@@ -541,12 +703,20 @@ class Renderer {
         return `<table class="qdoc-table qdoc-valuelist"><tr><th>Constant</th><th>Description</th></tr>${rows}</table>`;
     }
 
+    /**
+     * A code listing. `bad` is `\badcode`, which QDoc writes as `Atom::CodeBad`:
+     * `<pre class="cpp plain"><code class="text">` around `plainCode()`, against
+     * `highlightedCode()` for `Atom::Code` (htmlgenerator.cpp). So the only
+     * difference a build shows is the missing highlighting — Qt's stylesheets give
+     * that extra `plain` class nothing — and no badge or colour saying it is bad.
+     * The class is kept as an equally unstyled hook.
+     */
     codeBlock(text, lang, bad) {
         const cls = ['qdoc-code'];
         if (bad) cls.push('qdoc-badcode');
-        const body = highlight(text, lang);
-        const label = bad ? '<span class="qdoc-code-label">avoid</span>' : '';
-        return `<div class="${cls.join(' ')}">${label}<pre><code>${body}</code></pre></div>`;
+        // No language is what `highlight()` already treats as "escape and stop".
+        const body = highlight(text, bad ? null : lang);
+        return `<div class="${cls.join(' ')}"><pre><code>${body}</code></pre></div>`;
     }
 
     /**
@@ -938,36 +1108,190 @@ function plainText(nodes) {
 }
 
 /**
+ * Topics whose `\brief` a build ever reads, and so whose full stop it checks.
+ *
+ * The warning lives in `HtmlGenerator::generateBrief()`, which is reached only from
+ * `generateCppReferencePage()`, `generateProxyPage()`, `generateQmlTypePage()`,
+ * `generatePageNode()`, `generateCollectionNode()` and the nested-class arm of a
+ * member loop — pages that print a brief of their own. A `\fn`, `\property` or
+ * `\enum` goes through `generateDetailedMember()` instead, which never calls it, so
+ * their briefs are never checked however they end. Verified against qdoc 6.12: a
+ * `\class` brief with no full stop warns, two `\fn` briefs with none stay silent.
+ *
+ * That is what made `\brief …\n\deprecated [6.5] Use rateF() instead` look wrong.
+ * QDoc turns the space after `\deprecated`'s version into a newline
+ * (docparser.cpp) and a lone newline does not end a paragraph, so the note joins
+ * the brief — in QDoc's model too, as its rendered output shows. The brief really
+ * does end in "instead"; a build just never asks about a property's.
+ */
+const BRIEF_CHECKED_TOPICS = new Set([
+    'class',
+    'struct',
+    'union',
+    'namespace',
+    'headerfile',
+    'concept',
+    'page',
+    'example',
+    'group',
+    'module',
+    'qmlmodule',
+    'qmltype',
+    'qmlsingletontype',
+    'qmluncreatabletype',
+    'qmlvaluetype',
+    'qmlbasictype',
+]);
+
+/**
+ * What a deprecation note calls each kind of thing, from `Generator::typeString()`
+ * (generator.cpp). Its oddities are kept, because a build prints them:
+ *
+ *   - `\property` says "enumeration": `NodeType::Property` shares a case arm with
+ *     `QmlEnum`. Published Qt documentation reads "This enumeration is deprecated
+ *     since 6.5." for the QStyleHints::keyboardAutoRepeatRate property.
+ *   - A C++ signal or slot is a `\fn`, so it says "function".
+ *   - `\headerfile`, `\page`, `\example` and `\group` fall to the default arm,
+ *     "documentation".
+ */
+const DEPRECATION_TYPE_STRINGS = new Map([
+    ['namespace', 'namespace'],
+    ['class', 'class'],
+    ['struct', 'struct'],
+    ['union', 'union'],
+    ['qmltype', 'type'],
+    ['qmlclass', 'type'],
+    ['qmlsingletontype', 'type'],
+    ['qmluncreatabletype', 'type'],
+    ['qmlvaluetype', 'type'],
+    ['qmlbasictype', 'type'],
+    ['enum', 'enum'],
+    ['typedef', 'typedef'],
+    ['typealias', 'typedef'],
+    ['fn', 'function'],
+    ['macro', 'macro'],
+    ['qmlmethod', 'method'],
+    ['qmlattachedmethod', 'method'],
+    ['qmlsignal', 'signal'],
+    ['qmlattachedsignal', 'signal'],
+    ['property', 'enumeration'],
+    ['qmlenum', 'enumeration'],
+    ['qmlproperty', 'property'],
+    ['qmlattachedproperty', 'property'],
+    ['module', 'module'],
+    ['qmlmodule', 'module'],
+    ['variable', 'variable'],
+    ['concept', 'concept'],
+]);
+
+/**
+ * Topics that make an `Aggregate` node — the ones whose deprecation note QDoc
+ * bolds. Classes, namespaces, headers and QML types subclass `Aggregate`;
+ * modules, groups and pages are `PageNode`s and stay plain (aggregate.h,
+ * collectionnode.h).
+ */
+const AGGREGATE_TOPICS = new Set([
+    'class',
+    'struct',
+    'union',
+    'namespace',
+    'headerfile',
+    'qmltype',
+    'qmlclass',
+    'qmlsingletontype',
+    'qmluncreatabletype',
+    'qmlvaluetype',
+    'qmlbasictype',
+]);
+
+/**
+ * Topics rendered through `generateDetailedMember()`, where the deprecation note
+ * comes before the body (htmlgenerator.cpp) — the page-shaped topics print theirs
+ * after the brief instead.
+ */
+const DEPRECATION_MEMBER_TOPICS = new Set([
+    'fn',
+    'macro',
+    'qmlmethod',
+    'qmlattachedmethod',
+    'qmlsignal',
+    'qmlattachedsignal',
+    'qmlproperty',
+    'qmlattachedproperty',
+    'enum',
+    'qmlenum',
+    'typedef',
+    'typealias',
+    'property',
+    'variable',
+]);
+
+/** Topics whose argument is a signature, and so names parameters. */
+const SIGNATURE_TOPICS = new Set([
+    'fn',
+    'macro',
+    'qmlmethod',
+    'qmlattachedmethod',
+    'qmlsignal',
+    'qmlattachedsignal',
+]);
+
+/**
+ * Topics whose parameter names QDoc reads straight out of the signature text.
+ *
+ * `Parameters::set()` (parameters.cpp) takes the last blank-separated token of each
+ * parameter as its name, whatever it looks like, and two call sites hand it text:
+ * `parseMacroArg()` for `\macro`, and `parseOtherFuncArg()` for the QML method and
+ * signal topics (cppcodeparser.cpp). So `Q_GLOBAL_STATIC_WITH_ARGS(Type,
+ * variableName, Arguments)` names all three, capitals and all.
+ *
+ * `\fn` is deliberately absent: Clang parses that one, so the parameter of
+ * `void f(QString)` really is unnamed and `QString` names nothing.
+ */
+const TEXT_PARAMETER_TOPICS = new Set([
+    'macro',
+    'qmlmethod',
+    'qmlattachedmethod',
+    'qmlsignal',
+    'qmlattachedsignal',
+]);
+
+/**
  * The signature a block documents, when one is known: the argument of a
  * function-like topic, or the declaration inferred for a topicless comment.
+ *
+ * `namesFromText` says how to read its parameters; see `TEXT_PARAMETER_TOPICS`.
+ *
+ * @returns {{signature: string, namesFromText: boolean}|null}
  */
 function signatureFor(doc) {
     for (const topic of doc.topics || []) {
-        if (
-            topic.command === 'fn' ||
-            topic.command === 'macro' ||
-            topic.command === 'qmlmethod' ||
-            topic.command === 'qmlattachedmethod' ||
-            topic.command === 'qmlsignal' ||
-            topic.command === 'qmlattachedsignal'
-        ) {
-            return topic.arg;
+        if (SIGNATURE_TOPICS.has(topic.command)) {
+            return {
+                signature: topic.arg,
+                namesFromText: TEXT_PARAMETER_TOPICS.has(topic.command),
+            };
         }
     }
     // Only for a comment with no topic at all; otherwise the declaration below is
-    // unrelated to what this comment documents.
-    if (!(doc.topics || []).length && doc.followingDeclaration) return doc.followingDeclaration;
+    // unrelated to what this comment documents. Real C++, so read as `\fn` is.
+    if (!(doc.topics || []).length && doc.followingDeclaration) {
+        return { signature: doc.followingDeclaration, namesFromText: false };
+    }
     return null;
 }
 
 /**
  * Parameter names in a signature. Takes the last identifier of each comma-separated
  * parameter, which is where the name sits in both C++ and QML declarations.
+ *
+ * `namesFromText` reads every parameter as named, for the topics QDoc parses that
+ * way; see `TEXT_PARAMETER_TOPICS`.
  */
-function parameterNames(signature) {
+function parameterNames(signature, namesFromText = false) {
     const names = new Set();
     const open = signature.indexOf('(');
-    if (open === -1) return names;
+    if (open === -1) return { names, unnamed: 0 };
 
     let depth = 0;
     let end = -1;
@@ -981,7 +1305,7 @@ function parameterNames(signature) {
             }
         }
     }
-    if (end === -1) return names;
+    if (end === -1) return { names, unnamed: 0 };
 
     // Split on top-level commas, so `QMap<K, V> m` stays one parameter.
     const parameters = [];
@@ -997,20 +1321,40 @@ function parameterNames(signature) {
     }
     parameters.push(current);
 
+    let unnamed = 0;
     for (const parameter of parameters) {
-        // Drop a default value, then take the trailing identifier.
+        // Drop a default value, then take the trailing identifier — but only where a
+        // name could actually stand. `const QFoo &`, `QFoo &&`, `const char *` and
+        // `int a[]` all end in something no identifier may follow, so their trailing
+        // identifier is the *type*. QDoc keeps such a parameter unnamed, and
+        // `Parameters::getNames()` (parameters.cpp) then leaves it out of the set
+        // this check compares against.
         const withoutDefault = parameter.split('=')[0];
-        const identifiers = withoutDefault.match(/[A-Za-z_][A-Za-z0-9_]*/g);
-        if (!identifiers || !identifiers.length) continue;
-        const name = identifiers[identifiers.length - 1];
-        // A bare type such as `int` or `QString` names nothing.
-        if (/^(int|bool|char|short|long|float|double|void|unsigned|signed|const|auto)$/.test(name)) {
+        if (!withoutDefault.trim()) continue;
+        const trailing = /([A-Za-z_][A-Za-z0-9_]*)\s*$/.exec(withoutDefault);
+        if (!trailing) {
+            unnamed++;
             continue;
         }
-        if (withoutDefault.trim() === name && /^[A-Z]/.test(name)) continue;
+        const name = trailing[1];
+        // A bare type such as `int` or `QString` names nothing.
+        if (/^(int|bool|char|short|long|float|double|void|unsigned|signed|const|auto)$/.test(name)) {
+            unnamed++;
+            continue;
+        }
+        // A parameter written as one token is a bare type, whatever its case: real
+        // C++ has no way to name a parameter without giving it a type, so `qreal` in
+        // `operator/(const QMargins &, qreal)` names nothing either. Where QDoc reads
+        // the list out of the text the same token *is* a name, which is why
+        // `\macro Q_DISABLE_COPY_X(Class, reason)` documents a parameter called
+        // `Class`; see `TEXT_PARAMETER_TOPICS`.
+        if (!namesFromText && withoutDefault.trim() === name) {
+            unnamed++;
+            continue;
+        }
         names.add(name);
     }
-    return names;
+    return { names, unnamed };
 }
 
 /** `<p>x</p>` -> `x`, so list items and table cells stay compact. */
@@ -1024,6 +1368,49 @@ function collapseSingleParagraph(html) {
 function stripOuterPara(html) {
     return collapseSingleParagraph(html);
 }
+
+/**
+ * Every `\sa` node in a comment, in the order written.
+ *
+ * Shared by the renderer and the self-link check so the two cannot disagree about
+ * which entries a comment has.
+ */
+function seeAlsoNodes(doc) {
+    const found = [];
+    const walk = (nodes) => {
+        for (const node of nodes || []) {
+            if (node.type === 'seealso') found.push(node);
+            if (node.children) walk(node.children);
+        }
+    };
+    walk(doc.body);
+    return found;
+}
+
+/**
+ * Whether a written name carries a parameter list with something in it — so it names
+ * one particular overload rather than a family.
+ *
+ * An empty `()` does not count: `findFunctionNode()` chops it off, and empty
+ * `Parameters` resolve to whichever overload QDoc calls primary, so `\sa foo()` and
+ * `\sa foo` mean the same thing to a build.
+ */
+function hasParameterList(text) {
+    const written = String(text || '');
+    const open = written.indexOf('(');
+    if (open === -1) return false;
+    const close = written.lastIndexOf(')');
+    if (close < open) return false;
+    return written.slice(open + 1, close).trim().length > 0;
+}
+
+/** Whether a written name is a call — `foo()` or `foo(int)` — rather than a plain name. */
+function namesAFunction(text) {
+    return String(text || '').includes('(');
+}
+
+/** Topics that document a property, whose accessors are separate nodes. */
+const PROPERTY_TOPICS = new Set(['property', 'qmlproperty', 'qmlattachedproperty']);
 
 /**
  * Punctuation following item `index` of an English list of `count` items, mirroring

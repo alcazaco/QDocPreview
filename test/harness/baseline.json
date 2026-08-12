@@ -28,7 +28,7 @@
     "qtdeclarative/src/qml": {
       "files": 34,
       "documented": 34,
-      "warnings": 6
+      "warnings": 8
     },
     "qtdoc/doc/src": {
       "files": 16,
@@ -46,6 +46,7 @@
     "A trailing '.' is not needed in '\\sa'": 5,
     "Unknown command '\\p'": 3,
     "Unknown macro 'macOS'": 3,
+    "'\\deprecated' note does not end with a full stop.": 2,
     "Unknown command '\\short'": 2,
     "Unknown macro 'OpenSSL'": 2,
     "Unknown macro 'QDir'": 2,

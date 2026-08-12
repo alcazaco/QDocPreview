@@ -354,6 +354,25 @@ function runQuoteSteps(text, steps) {
 }
 
 /**
+ * The order QDoc searches roots in: sorted, and without duplicates.
+ *
+ * `FileResolver`'s constructor sorts its search directories and runs
+ * `std::unique` over them, and its documentation promises that "the order of
+ * search_directories does not affect the resolution of files" — which root wins
+ * when two hold the same relative path is decided by the paths themselves, not by
+ * the order the `.qdocconf` happened to write its `+=` lines in. `qtgui.qdocconf`
+ * lists `../../widgets/doc/snippets` before its own `snippets`, and both hold a
+ * `code/src_gui_kernel_qapplication.cpp`; QDoc reads the gui one.
+ *
+ * A plain comparator, not `localeCompare`: `DirectoryPath` is a refined typedef
+ * over `QString`, so QDoc compares code unit by code unit, where `localeCompare`
+ * would fold case and follow locale rules.
+ */
+function searchOrder(dirs) {
+    return [...new Set(dirs || [])].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+}
+
+/**
  * Locates a file named by `\snippet` / `\quotefile` in the configured example
  * directories. QDoc searches `exampledirs` and accepts a path relative to any of
  * them; the leading directory component is often the example's own folder.
@@ -367,24 +386,26 @@ function findQuoteFile(name, searchDirs, fileSearchCache) {
     if (path.isAbsolute(name)) {
         return existsFile(name) ? name : null;
     }
-    for (const dir of searchDirs) {
+    const roots = searchOrder(searchDirs);
+    for (const dir of roots) {
         const candidate = path.resolve(dir, name);
         if (existsFile(candidate)) return candidate;
     }
     // Fall back to matching on the basename, which handles documentation that
     // writes a longer path than the configured directory root. One budget spans
     // all the roots, so a page of unresolvable names costs a bounded walk, and
-    // the cache remembers failures too — those are the expensive case.
+    // the cache remembers failures too — those are the expensive case. The same
+    // order applies: two roots holding the name make the earlier one win here too.
     const base = path.basename(name);
     const budget = { dirs: 2000 };
-    for (const dir of searchDirs) {
+    for (const dir of roots) {
         const key = `${dir}\u0000${base}`;
         if (fileSearchCache && fileSearchCache.has(key)) {
             const hit = fileSearchCache.get(key);
             if (hit) return hit;
             continue;
         }
-        const found = findByBasename(dir, base, 3, budget);
+        const found = findByBasename(dir, base, budget);
         // A miss with the budget exhausted is not a real answer; do not keep it.
         if (fileSearchCache && (found || budget.dirs > 0)) fileSearchCache.set(key, found);
         if (found) return found;
@@ -405,11 +426,12 @@ const IMAGE_EXTENSIONS = ['.png', '.jpg', '.jpeg', '.gif', '.svg', '.webp'];
 
 /**
  * Locates an image among the search roots, the way QDoc's `FileResolver` does:
- * for each root in turn, test whether `root/<name>` exists. The name may contain
- * directory components.
+ * for each root in `searchOrder()`, test whether `root/<name>` exists. The name
+ * may contain directory components.
  *
  * @param {string} name path as written in `\image`
- * @param {string[]} searchDirs roots to try, in order
+ * @param {string[]} searchDirs roots to try; the order they arrive in is not the
+ *   order they are tried in
  * @returns {string|null}
  */
 function findImageFile(name, searchDirs) {
@@ -418,7 +440,7 @@ function findImageFile(name, searchDirs) {
         ? [name]
         : IMAGE_EXTENSIONS.map((ext) => name + ext);
 
-    for (const dir of searchDirs || []) {
+    for (const dir of searchOrder(searchDirs)) {
         for (const candidate of candidates) {
             const full = path.resolve(dir, candidate);
             if (existsFile(full)) return full;
@@ -533,21 +555,31 @@ function descendableDir(entry, parentDir) {
     }
 }
 
-function findByBasename(dir, base, depth, budget) {
-    if (depth < 0 || budget.dirs-- <= 0) return null;
-    let entries;
-    try {
-        entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch {
-        return null;
-    }
-    for (const entry of entries) {
-        if (entry.isFile() && entry.name === base) return path.join(dir, entry.name);
-    }
-    for (const entry of entries) {
-        if (descendableDir(entry, dir)) {
-            const found = findByBasename(path.join(dir, entry.name), base, depth - 1, budget);
-            if (found) return found;
+/**
+ * Finds `base` anywhere under `dir`, nearest first.
+ *
+ * There is no depth cap: QDoc's own lookup (`Config::getIncludeFilePath`, via
+ * `getFilesHere()`) descends without one, and Qt keeps include fragments as deep
+ * as `doc/src/qmllanguageref/modules/`. The budget is the cost ceiling instead.
+ * Breadth-first, so a shallow file cannot lose to a deeper one in a sibling
+ * scanned earlier.
+ */
+function findByBasename(dir, base, budget) {
+    const queue = [dir];
+    while (queue.length) {
+        if (budget.dirs-- <= 0) return null;
+        const current = queue.shift();
+        let entries;
+        try {
+            entries = fs.readdirSync(current, { withFileTypes: true });
+        } catch {
+            continue;
+        }
+        for (const entry of entries) {
+            if (entry.isFile() && entry.name === base) return path.join(current, entry.name);
+        }
+        for (const entry of entries) {
+            if (descendableDir(entry, current)) queue.push(path.join(current, entry.name));
         }
     }
     return null;

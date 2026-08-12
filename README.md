@@ -56,7 +56,7 @@ It reports:
 
 Set a rule to `off` in `qdocPreview.diagnostics.rules` to silence it, or turn
 `qdocPreview.diagnostics.enabled` off for the lot. The setting's description lists
-all 25 rules, grouped by their default level.
+all 29 rules, grouped by their default level.
 
 Warnings your `.qdocconf` silences through `spurious` are still shown, one level
 quieter and labelled — the aim is documentation in good order rather than a quiet
@@ -118,7 +118,8 @@ Left empty, QDocPreview activates in any workspace folder containing at least on
 | `qdocPreview.qtInstallDocs` | `""` | Value for `$QT_INSTALL_DOCS`. |
 | `qdocPreview.configVars` | the build's variables, empty | Values for `.qdocconf` variables the build supplies, such as `QT_VERSION`. |
 | `qdocPreview.diagnostics.enabled` | `true` | Report problems at all. |
-| `qdocPreview.diagnostics.rules` | `{}` | Level per rule: `off`, `hint`, `info`, `warning`, `error`. 25 rules; see the setting's description. |
+| `qdocPreview.diagnostics.rules` | `{}` | Level per rule: `off`, `hint`, `info`, `warning`, `error`. 29 rules; see the setting's description. |
+| `qdocPreview.diagnostics.skipInternal` | `true` | Skip a build's own checks for `\internal` things, and for members of an `\internal` class. Markup problems are still reported. |
 | `qdocPreview.diagnostics.suppressedByConfig` | `"downgrade"` | What to do with warnings the `.qdocconf` silences via `spurious`. |
 | `qdocPreview.altText.display` | `"caption"` | `caption`, `hover`, or `hidden` — how image descriptions are shown. |
 | `qdocPreview.showUnsupported` | `true` | Show placeholders for constructs the preview cannot resolve. |
@@ -161,7 +162,7 @@ Every command is under the **QDocPreview:** prefix in the Command Palette.
 | Refresh Preview | Re-read configuration and re-render |
 | Rescan `.qdocconf` Files | Rebuild the cached index |
 | Show Configuration Used for This File | Which `.qdocconf` was chosen, and what it provided |
-| Lint All QDoc Comments in Folder | Fill the Problems panel for a whole checkout |
+| Lint All QDoc Comments in Folder | Fill the Problems panel for a whole checkout, reading only the files the `.qdocconf` files declare |
 
 ## Contributing
 

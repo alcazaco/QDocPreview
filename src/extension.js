@@ -11,6 +11,7 @@ const path = require('path');
 const vscode = require('vscode');
 const { ConfIndex } = require('./config/confIndex');
 const { ConfResolver } = require('./config/confResolver');
+const { rootConfigs, collectDocumentationFiles } = require('./config/docFiles');
 const { PreviewPanel, readSettings } = require('./preview/panel');
 const { looksLikeQDoc, documentKind } = require('./doc/comments');
 const { QDocLinter } = require('./diagnostics');
@@ -105,14 +106,18 @@ function activate(context) {
                 vscode.window.showInformationMessage('QDocPreview: no workspace folder to lint.');
                 return;
             }
-            const pattern = new vscode.RelativePattern(folder, '**/*.{qdoc,cpp,h,qml,mm}');
-            const excludes = vscode.workspace
-                .getConfiguration('qdocPreview', folder.uri)
-                .get('excludeGlobs') || [];
-            const files = await vscode.workspace.findFiles(
-                pattern,
-                excludes.length ? `{${excludes.join(',')}}` : undefined
-            );
+            const settings = readSettings(folder.uri);
+            const excludeGlobs =
+                vscode.workspace.getConfiguration('qdocPreview', folder.uri).get('excludeGlobs') ||
+                [];
+            const confPaths = await index.configsFor(folder.uri);
+            if (!confPaths.length) {
+                vscode.window.showInformationMessage(
+                    `QDocPreview: no .qdocconf in "${folder.name}". A documentation build reads ` +
+                        'only the files a .qdocconf declares, so there is nothing to lint here.'
+                );
+                return;
+            }
 
             await vscode.window.withProgress(
                 {
@@ -121,7 +126,63 @@ function activate(context) {
                     cancellable: true,
                 },
                 async (progress, token) => {
+                    // What a build would read, rather than every file in the folder:
+                    // the configurations name their own source, header and example
+                    // directories, and nothing outside those is ever parsed.
+                    progress.report({ message: `reading ${confPaths.length} .qdocconf file(s)` });
+                    const configs = [];
+                    for (const confPath of confPaths) {
+                        if (token.isCancellationRequested) return;
+                        try {
+                            // The same cache the lint below will use, so this warms it
+                            // rather than duplicating the work.
+                            configs.push(resolver.parseCached(confPath, settings).config);
+                        } catch {
+                            // A configuration too broken to parse declares nothing.
+                        }
+                    }
+
+                    const skipped = [];
+                    const files = [];
+                    let scannedDirs = 0;
+                    for (const { file } of collectDocumentationFiles(rootConfigs(configs), {
+                        within: folder.uri.fsPath,
+                        excludeGlobs,
+                        skipped,
+                        cancelled: () => token.isCancellationRequested,
+                        onDirectory: () => {
+                            scannedDirs++;
+                        },
+                    })) {
+                        files.push(vscode.Uri.file(file));
+                        if (files.length % 500 === 0) {
+                            progress.report({
+                                message: `${files.length} declared file(s) in ${scannedDirs} directories`,
+                            });
+                            await new Promise((resolve) => setTimeout(resolve, 0));
+                        }
+                    }
+                    if (token.isCancellationRequested) return;
+
+                    const outside = skipped.length
+                        ? ` ${skipped.length} declared location(s) lie outside this folder and were not scanned.`
+                        : '';
+                    if (!files.length) {
+                        vscode.window.showInformationMessage(
+                            `QDocPreview: the ${confPaths.length} .qdocconf file(s) in ` +
+                                `"${folder.name}" declare no file a build would parse. This can ` +
+                                'happen when a sourcedirs uses an unset $VAR (see ' +
+                                '"qdocPreview.configVars") or when "qdocPreview.excludeGlobs" ' +
+                                `excludes everything.${outside}`
+                        );
+                        return;
+                    }
+
+                    // A narrower run must not leave a wider one's findings behind.
+                    linter.forgetScanned();
+
                     let done = 0;
+                    let withComments = 0;
                     let flagged = 0;
                     for (const uri of files) {
                         if (token.isCancellationRequested) break;
@@ -136,15 +197,23 @@ function activate(context) {
                         }
                         try {
                             const document = await vscode.workspace.openTextDocument(uri);
+                            // Still worth asking: a declared file may hold no comment
+                            // at all, and `qdocPreview.roots` still applies.
                             if (!(await canPreview(document, index, resolver))) continue;
-                            await linter.lint(document);
-                            if ((linter.collection.get(uri) || []).length) flagged++;
+                            withComments++;
+                            // Not `lint()`: VS Code disposes a document opened this way
+                            // and never shown, and the close listener would take the
+                            // result with it. `lintForScan` publishes to stay.
+                            if (await linter.lintForScan(document)) flagged++;
                         } catch {
                             // Unreadable or binary file: skip it.
                         }
                     }
+                    const cancelled = token.isCancellationRequested ? ' (cancelled)' : '';
                     vscode.window.showInformationMessage(
-                        `QDocPreview: checked ${done} file(s), ${flagged} with problems. See the Problems panel.`
+                        `QDocPreview: ${files.length} file(s) declared by ${confPaths.length} ` +
+                            `.qdocconf file(s), ${withComments} with QDoc comments, ${flagged} ` +
+                            `with problems. See the Problems panel.${cancelled}${outside}`
                     );
                 }
             );
@@ -193,6 +262,17 @@ function activate(context) {
 
         vscode.workspace.onDidCloseTextDocument((document) => {
             linter.clear(document);
+        }),
+
+        // A folder lint's results outlive the documents it read, so they need a way
+        // out: nothing else would remove a problem reported against a file that has
+        // since been deleted or moved.
+        vscode.workspace.onDidDeleteFiles((event) => {
+            for (const file of event.files) linter.forget(file);
+        }),
+
+        vscode.workspace.onDidRenameFiles((event) => {
+            for (const { oldUri } of event.files) linter.forget(oldUri);
         }),
 
         vscode.window.onDidChangeActiveTextEditor(async (editor) => {

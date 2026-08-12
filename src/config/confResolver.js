@@ -46,11 +46,14 @@ class ConfResolver {
      * @returns {Promise<{confPath: string|null, context: object}>}
      */
     async contextFor(uri, settings) {
-        const confPath = await this.findConfig(uri, settings);
+        const { conf: confPath, claimed } = await this.findConfig(uri, settings);
         if (!confPath) {
             return {
                 confPath: null,
                 context: {
+                    // Nothing declares this file, so nothing can be judged against a
+                    // module's search paths; see `CONFIG_DERIVED_RULES`.
+                    confClaimsFile: false,
                     macros: new Map(),
                     imageDirs: [],
                     exampleDirs: [],
@@ -93,6 +96,8 @@ class ConfResolver {
         return {
             confPath,
             context: {
+                // False when this configuration was only the nearest one by layout.
+                confClaimsFile: claimed,
                 macros: entry.macros,
                 imageDirs,
                 exampleDirs,
@@ -200,16 +205,51 @@ class ConfResolver {
 
     /**
      * @param {import('vscode').Uri} uri
-     * @returns {Promise<string|null>}
+     * @returns {Promise<{conf: string|null, claimed: boolean}>} `claimed` says whether
+     *   the configuration declares the file or was merely the nearest one by layout
      */
     async findConfig(uri, settings) {
         const filePath = uri.fsPath;
         if (this.association.has(filePath)) return this.association.get(filePath);
 
         const candidates = await this.index.configsFor(uri);
-        const chosen = candidates.length ? this.pick(filePath, candidates, settings) : null;
+        const chosen = candidates.length
+            ? this.pick(filePath, candidates, settings)
+            : { conf: null, claimed: false };
         this.association.set(filePath, chosen);
         return chosen;
+    }
+
+    /**
+     * The configuration already chosen for `filePath`, without resolving one.
+     *
+     * Callers that only want to know whether a file they have *already* linted is
+     * affected by something use this: resolving would parse configurations to answer
+     * a question about work that has not been done yet.
+     *
+     * @returns {string|null|undefined} undefined when no answer is cached
+     */
+    associatedConf(filePath) {
+        const entry = this.association.get(filePath);
+        return entry === undefined ? undefined : entry.conf;
+    }
+
+    /**
+     * Whether the parse behind `confPath` read `filePath` — the configuration itself
+     * or anything it pulled in with `include()`.
+     *
+     * `stamps` is keyed by every file the parse touched, so an edit to one of Qt's
+     * global files is recognised here exactly as an edit to the module's own
+     * configuration is.
+     */
+    dependsOn(confPath, filePath) {
+        if (samePath(confPath, filePath)) return true;
+        const entry = this.parsed.get(confPath);
+        if (!entry) return false;
+        for (const file of entry.stamps.keys()) {
+            if (samePath(file, filePath)) return true;
+        }
+        return false;
     }
 
     /**
@@ -229,9 +269,14 @@ class ConfResolver {
      *
      * Parsed configurations are cached, so the wider sweep is paid once.
      *
+     * Case 3 is a guess, and the caller is told so: no build reads a file no
+     * configuration declares, so the guessed configuration's search paths cannot be
+     * used to judge it. See `CONFIG_DERIVED_RULES`.
+     *
      * @param {string} filePath
      * @param {string[]} candidates every conf in the workspace folder
      * @param {object} [settings]
+     * @returns {{conf: string|null, claimed: boolean}}
      */
     pick(filePath, candidates, settings) {
         let dir = path.dirname(filePath);
@@ -242,7 +287,7 @@ class ConfResolver {
             const level = candidates.filter((c) => isUnderPath(dir, c));
             if (level.length) {
                 const claimed = this.verifyBySourceDirs(filePath, level, settings);
-                if (claimed) return claimed;
+                if (claimed) return { conf: claimed, claimed: true };
                 if (!nearest) nearest = level.length === 1 ? level[0] : preferByLayout(level, dir);
             }
             if (dir === root) break;
@@ -253,9 +298,9 @@ class ConfResolver {
 
         // Nothing nearby declares the file; ask every configuration in the folder.
         const wider = this.verifyBySourceDirs(filePath, candidates, settings);
-        if (wider) return wider;
+        if (wider) return { conf: wider, claimed: true };
 
-        return nearest;
+        return { conf: nearest, claimed: false };
     }
 
     /**
@@ -276,38 +321,53 @@ class ConfResolver {
             } catch {
                 continue;
             }
-            // A configuration that disowns the file cannot be the right one, even if
-            // one of its directories happens to contain it.
-            if (config.excludes(filePath)) continue;
-
-            const dirs = [
-                ...config.pathList('sourcedirs'),
-                ...config.pathList('headerdirs'),
-                ...config.pathList('exampledirs'),
-            ];
-            for (const dir of dirs) {
-                // Case-folding containment: `uri.fsPath` lowercases the drive
-                // letter while a resolved absolute `sourcedirs` entry keeps its
-                // written case, so a plain startsWith misses on Windows.
-                const specificity = dir.length + 1;
-                if (isUnderPath(dir, filePath) && specificity > bestLength) {
-                    bestLength = specificity;
-                    best = conf;
-                }
-            }
-            // A file listed explicitly in `sources` or `headers` also counts.
-            for (const key of ['sources', 'headers']) {
-                for (const entry of config.vars.get(key) || []) {
-                    const abs = path.resolve(entry.dir, entry.value);
-                    if (samePath(abs, filePath) && filePath.length > bestLength) {
-                        bestLength = filePath.length;
-                        best = conf;
-                    }
-                }
+            const specificity = configClaimsFile(config, filePath);
+            if (specificity > bestLength) {
+                bestLength = specificity;
+                best = conf;
             }
         }
         return best;
     }
+}
+
+/**
+ * How specifically a configuration declares `filePath`, or -1 if it does not.
+ *
+ * "Declares" is what QDoc means by it: the file lies under one of the directories
+ * the configuration reads, or is named outright in `sources` or `headers`. A file no
+ * configuration declares is never parsed by a build, so nothing can be said about
+ * it — which is what `confClaimsFile` on the render context records.
+ *
+ * The number is a specificity, so the most deeply nested match wins between two
+ * configurations that both contain the file.
+ */
+function configClaimsFile(config, filePath) {
+    // A configuration that disowns the file cannot be the right one, even if one of
+    // its directories happens to contain it.
+    if (config.excludes(filePath)) return -1;
+
+    let best = -1;
+    const dirs = [
+        ...config.pathList('sourcedirs'),
+        ...config.pathList('headerdirs'),
+        ...config.pathList('exampledirs'),
+    ];
+    for (const dir of dirs) {
+        // Case-folding containment: `uri.fsPath` lowercases the drive letter while a
+        // resolved absolute `sourcedirs` entry keeps its written case, so a plain
+        // startsWith misses on Windows.
+        const specificity = dir.length + 1;
+        if (isUnderPath(dir, filePath) && specificity > best) best = specificity;
+    }
+    // A file listed explicitly in `sources` or `headers` also counts.
+    for (const key of ['sources', 'headers']) {
+        for (const entry of config.vars.get(key) || []) {
+            const abs = path.resolve(entry.dir, entry.value);
+            if (samePath(abs, filePath) && filePath.length > best) best = filePath.length;
+        }
+    }
+    return best;
 }
 
 /**
@@ -338,4 +398,4 @@ function mtimeOf(file) {
     }
 }
 
-module.exports = { ConfResolver };
+module.exports = { ConfResolver, configClaimsFile };

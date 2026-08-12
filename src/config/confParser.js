@@ -92,6 +92,20 @@ const BUILD_VARIABLES = {
     QT_SUPPORTED_MAX_VISIONOS_VERSION_TESTED: '',
 };
 
+/**
+ * The name filters QDoc scans a `sourcedirs` or `headerdirs` tree with when the
+ * configuration names none itself.
+ *
+ * Not "everything": QDoc loads `config/defaults.qdocconf` out of its own resources
+ * before any user file (`Config::load`), and these are the two lines it sets there,
+ * copied verbatim. A module that says nothing about extensions still gets them, so
+ * a preview that defaulted to every file would read files no build ever parses.
+ */
+const FILEEXTENSION_DEFAULTS = {
+    sources: '*.c++ *.cc *.cpp *.cxx *.mm *.qml *.qdoc',
+    headers: '*.ch *.h *.h++ *.hh *.hpp *.hxx',
+};
+
 /** Characters QDoc accepts in a variable name (`Config::isMetaKeyChar`). */
 function isMetaKeyChar(ch) {
     return ch !== undefined && /[0-9A-Za-z_.{},]/.test(ch);
@@ -292,6 +306,29 @@ class QdocConfig {
             if (!out.includes(abs)) out.push(abs);
         }
         return out;
+    }
+
+    /**
+     * The wildcard name filters a build scans a `sourcedirs` / `headerdirs` tree
+     * with — `<kind>.fileextensions`, read by `Config::getAllFiles()` and handed to
+     * `QDir::setNameFilters()`.
+     *
+     * `value()` is what does the work: it concatenates the entries the way
+     * `ConfigVar::asString()` does, so both spellings Qt uses come out right — the
+     * quoted single string `"*.cpp *.qdoc"`, and a `+=` chain with line
+     * continuations. Falls back to what QDoc's own defaults set; see
+     * `FILEEXTENSION_DEFAULTS`.
+     *
+     * There is deliberately no `examples` kind: `Config::getExampleQdocFiles()`
+     * hardcodes `*.qdoc` and never reads `examples.fileextensions`, so offering one
+     * here would invite the wrong call.
+     *
+     * @param {'sources'|'headers'} kind
+     * @returns {string[]} patterns, e.g. `['*.cpp', '*.qdoc']`
+     */
+    nameFilters(kind) {
+        const raw = this.value(`${kind}.fileextensions`, FILEEXTENSION_DEFAULTS[kind] || '');
+        return String(raw).split(/\s+/).filter(Boolean);
     }
 
     /**
@@ -751,4 +788,11 @@ function wildcardMatches(pattern, filePath, windows = path.sep === '\\') {
     }
 }
 
-module.exports = { parseConfig, QdocConfig, expandKey, wildcardMatches, BUILD_VARIABLES };
+module.exports = {
+    parseConfig,
+    QdocConfig,
+    expandKey,
+    wildcardMatches,
+    BUILD_VARIABLES,
+    FILEEXTENSION_DEFAULTS,
+};

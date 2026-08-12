@@ -18,6 +18,11 @@ const path = require('path');
 const vm = require('vm');
 
 const { parseConfig, expandKey, wildcardMatches } = require('../src/config/confParser');
+const {
+    rootConfigs,
+    collectDocumentationFiles,
+    compileNameFilter,
+} = require('../src/config/docFiles');
 const { nearestName } = require('../src/config/confVars');
 const { buildMacroTable, numParams } = require('../src/doc/macros');
 const {
@@ -44,9 +49,13 @@ const { Renderer } = require('../src/render/html');
 const {
     AnchorIndex,
     canonicalName,
+    targetName,
+    nameKeys,
+    ownerKeys,
     keysForTopic,
     resolveLinks,
 } = require('../src/render/anchors');
+const { internalScopeIndex, isInternalScope } = require('../src/doc/scopes');
 const {
     globMatches,
     isUnderPath,
@@ -55,7 +64,13 @@ const {
     matchesAnyRoot,
     extensionCanHoldDoc,
 } = require('../src/extension-helpers');
-const { RULES, Rules, ruleForMessage } = require('../src/doc/rules');
+const {
+    RULES,
+    Rules,
+    ruleForMessage,
+    GENERATE_TIME_RULES,
+    CONFIG_DERIVED_RULES,
+} = require('../src/doc/rules');
 const { isSuppressedWarning } = require('../src/doc/commands');
 
 let passed = 0;
@@ -348,6 +363,195 @@ test('a value is every segment joined, as ConfigVar::asString does', () => {
 });
 
 // ------------------------------------------------------------- config lint
+
+// --------------------------------------------- which files a build would read
+
+group('documentation file selection');
+
+/** The files the folder lint would pick, relative to the fixture and sorted. */
+function selected(dir, confRelative, options = {}) {
+    const config = parseConfig(path.join(dir, confRelative));
+    const files = [
+        ...collectDocumentationFiles(rootConfigs([config]), { within: dir, ...options }),
+    ].map((entry) => path.relative(dir, entry.file).split(path.sep).join('/'));
+    return files.sort();
+}
+
+test('a file under sourcedirs is read and one outside every root is not', () => {
+    const dir = fixture({
+        'doc/m.qdocconf': 'sourcedirs = ../src\n',
+        'src/thing.cpp': '/*! \\class Thing */\n',
+        'elsewhere/other.cpp': '/*! \\class Other */\n',
+    });
+    assert.deepStrictEqual(selected(dir, 'doc/m.qdocconf'), ['src/thing.cpp']);
+});
+
+test('excludedirs prunes a subtree and excludefiles rejects by wildcard', () => {
+    const dir = fixture({
+        'doc/m.qdocconf':
+            'sourcedirs = ../src\nexcludedirs = ../src/private\nexcludefiles = ../src/gen_p.cpp\n',
+        'src/keep.cpp': 'a\n',
+        'src/gen_p.cpp': 'a\n',
+        'src/private/hidden.cpp': 'a\n',
+    });
+    assert.deepStrictEqual(selected(dir, 'doc/m.qdocconf'), ['src/keep.cpp']);
+});
+
+test('a header is read only where documentationinheaders asks for it', () => {
+    const files = {
+        'doc/m.qdocconf': 'sourcedirs = ../src\nheaderdirs = ../src\n',
+        'src/thing.cpp': 'a\n',
+        'src/thing.h': 'a\n',
+    };
+    const without = fixture(files);
+    assert.deepStrictEqual(selected(without, 'doc/m.qdocconf'), ['src/thing.cpp']);
+
+    const with_ = fixture({
+        ...files,
+        'doc/m.qdocconf': files['doc/m.qdocconf'] + 'documentationinheaders = true\n',
+    });
+    assert.deepStrictEqual(selected(with_, 'doc/m.qdocconf'), ['src/thing.cpp', 'src/thing.h']);
+});
+
+test('sources.fileextensions decides what a directory yields', () => {
+    const tree = {
+        'src/a.cpp': 'a\n',
+        'src/b.qml': 'a\n',
+        'src/c.js': 'a\n',
+    };
+    // QDoc's own default takes .cpp and .qml but not .js.
+    const bare = fixture({ 'doc/m.qdocconf': 'sourcedirs = ../src\n', ...tree });
+    assert.deepStrictEqual(selected(bare, 'doc/m.qdocconf'), ['src/a.cpp', 'src/b.qml']);
+
+    // Narrowed by hand.
+    const narrow = fixture({
+        'doc/m.qdocconf': 'sourcedirs = ../src\nsources.fileextensions = "*.cpp"\n',
+        ...tree,
+    });
+    assert.deepStrictEqual(selected(narrow, 'doc/m.qdocconf'), ['src/a.cpp']);
+
+    // `+=` appends, and `value()` concatenates the entries.
+    const wider = fixture({
+        'doc/m.qdocconf':
+            'sourcedirs = ../src\nsources.fileextensions = "*.cpp"\nsources.fileextensions += "*.js"\n',
+        ...tree,
+    });
+    assert.deepStrictEqual(selected(wider, 'doc/m.qdocconf'), ['src/a.cpp', 'src/c.js']);
+});
+
+test('only *.qdoc is read out of exampledirs', () => {
+    // `getExampleQdocFiles()` hardcodes the filter, so an example's sources are
+    // quoted by `\snippet` rather than parsed.
+    const dir = fixture({
+        'doc/m.qdocconf': 'sourcedirs = ../src\nexampledirs = ../examples\n',
+        'src/thing.cpp': 'a\n',
+        'examples/demo/doc/src/demo.qdoc': '\\example demo\n',
+        'examples/demo/main.cpp': 'int main() {}\n',
+    });
+    assert.deepStrictEqual(selected(dir, 'doc/m.qdocconf'), [
+        'examples/demo/doc/src/demo.qdoc',
+        'src/thing.cpp',
+    ]);
+});
+
+test('snippets, generated files and backups are skipped', () => {
+    const dir = fixture({
+        'doc/m.qdocconf': 'sourcedirs = ..\n',
+        'doc/snippets/code/example.cpp': 'a\n',
+        'src/moc_thing.cpp': 'a\n',
+        'src/qrc_res.cpp': 'a\n',
+        'src/ui_form.cpp': 'a\n',
+        'src/~backup.cpp': 'a\n',
+        'src/real.cpp': 'a\n',
+    });
+    assert.deepStrictEqual(selected(dir, 'doc/m.qdocconf'), ['src/real.cpp']);
+});
+
+test('overlapping roots yield each file once, and a nested root still widens', () => {
+    const dir = fixture({
+        'doc/m.qdocconf':
+            'sourcedirs = ../src\nsourcedirs += ../src/inner\n' +
+            'sources.fileextensions = "*.cpp"\n',
+        'src/outer.cpp': 'a\n',
+        'src/inner/deep.cpp': 'a\n',
+    });
+    const files = selected(dir, 'doc/m.qdocconf');
+    assert.deepStrictEqual(files, ['src/inner/deep.cpp', 'src/outer.cpp']);
+});
+
+test('a file named outright in sources is read whatever it is called', () => {
+    // `getAllFiles()` prepends the explicit entries before walking, so they skip the
+    // extension filter.
+    const dir = fixture({
+        'doc/m.qdocconf': 'sourcedirs = ../src\nsources = ../pages/manual.txt\n',
+        'src/thing.cpp': 'a\n',
+        'pages/manual.txt': 'a\n',
+    });
+    assert.deepStrictEqual(selected(dir, 'doc/m.qdocconf'), [
+        'pages/manual.txt',
+        'src/thing.cpp',
+    ]);
+});
+
+test('an included fragment is not treated as a build root', () => {
+    const dir = fixture({
+        // `+=`, so the fragment's own entry survives the root's; a plain `=` would
+        // replace it, as QDoc's assignment does.
+        'doc/m.qdocconf': 'include(shared.qdocconf)\nsourcedirs += ../src\n',
+        'doc/shared.qdocconf': 'sourcedirs = ../other\n',
+        'src/thing.cpp': 'a\n',
+        'other/stray.cpp': 'a\n',
+    });
+    const roots = rootConfigs([
+        parseConfig(path.join(dir, 'doc/m.qdocconf')),
+        parseConfig(path.join(dir, 'doc/shared.qdocconf')),
+    ]);
+    assert.strictEqual(roots.length, 1);
+    assert.ok(roots[0].rootFile.endsWith('m.qdocconf'), roots[0].rootFile);
+    // The fragment's own `sourcedirs` still counts, because the root includes it.
+    const files = [...collectDocumentationFiles(roots, { within: dir })].map((e) =>
+        path.relative(dir, e.file).split(path.sep).join('/')
+    );
+    assert.deepStrictEqual(files.sort(), ['other/stray.cpp', 'src/thing.cpp']);
+});
+
+test('a root above the folder is clamped to it rather than walked whole', () => {
+    // `qt5-dita.qdocconf` names an exampledirs of a whole checkout; linting one
+    // module must not sweep everything beside it.
+    const dir = fixture({
+        'module/doc/m.qdocconf': 'sourcedirs = ../../\n',
+        'module/src/thing.cpp': 'a\n',
+        'sibling/other.cpp': 'a\n',
+    });
+    const config = parseConfig(path.join(dir, 'module/doc/m.qdocconf'));
+    const within = path.join(dir, 'module');
+    const files = [...collectDocumentationFiles([config], { within })].map((e) =>
+        path.relative(dir, e.file).split(path.sep).join('/')
+    );
+    assert.deepStrictEqual(files, ['module/src/thing.cpp']);
+});
+
+test('excludeGlobs prune a directory during the walk', () => {
+    const dir = fixture({
+        'doc/m.qdocconf': 'sourcedirs = ../src\n',
+        'src/keep.cpp': 'a\n',
+        'src/build-x/generated.cpp': 'a\n',
+    });
+    assert.deepStrictEqual(
+        selected(dir, 'doc/m.qdocconf', { excludeGlobs: ['**/build*/**'] }),
+        ['src/keep.cpp']
+    );
+});
+
+test('a name filter is anchored and case-insensitive', () => {
+    const filter = compileNameFilter(['*.cpp', '*.h++']);
+    assert.ok(filter('a.cpp'));
+    assert.ok(filter('A.CPP'));
+    assert.ok(filter('a.h++'));
+    assert.ok(!filter('a.cpp.in'));
+    assert.ok(!filter('a.hpp'));
+    assert.strictEqual(compileNameFilter([])('a.cpp'), false);
+});
 
 group('config lint');
 
@@ -1177,6 +1381,27 @@ test('\\sa still wants commas between entries', () => {
     );
 });
 
+test('a square-bracket qualifier in \\sa is a link genus, not a missing comma', () => {
+    // `\l [QML] {target}` restricts the lookup (LinkAtom::resolveSquareBracketParams),
+    // and \sa takes the same links; qquickmenu.cpp writes exactly this.
+    const doc = parseDoc('\\sa {Popup type}, [QML] {Popup::}{popupType}\n');
+    assert.deepStrictEqual(doc.problems, []);
+    const sa = doc.body.find((n) => n.type === 'seealso');
+    assert.deepStrictEqual(
+        sa.links.map((l) => l.target),
+        ['Popup type', 'Popup::popupType']
+    );
+    assert.strictEqual(sa.links[1].genus, 'QML');
+
+    // The plain form, and a module name in the bracket.
+    const plain = parseDoc('\\sa [CPP] Qt, [QtQml] {Window}\n');
+    assert.deepStrictEqual(plain.problems, []);
+    assert.deepStrictEqual(
+        plain.body.find((n) => n.type === 'seealso').links.map((l) => l.target),
+        ['Qt', 'Window']
+    );
+});
+
 test('prose in an \\sa list is reported on the continuation lines too', () => {
     // Reading only the first line hid these; QDoc reports them, and Qt has several.
     const doc = parseDoc('\\sa {The Library},\n    QJniObject, and QJniEnvironment.\n');
@@ -1350,6 +1575,25 @@ test('\\toc holds \\tocentry links and \\tableofcontents is deprecated', () => {
     assert.deepStrictEqual(old.body.map((n) => n.type), ['para']);
 });
 
+test('a braced quote file name loses its braces, as getArgument() reads it', () => {
+    // `CMD_QUOTEFILE` and `CMD_QUOTEFROMFILE` read the name with `getArgument()`,
+    // so `\quotefromfile{path}` names the path, not "{path}" — qtqmlcompiler's
+    // tutorial.qdoc writes exactly this.
+    const open = parseDoc(
+        '\\quotefromfile{tutorials/helloworld/chapter2/test.qml}\n\\skipto import\n\\printuntil\n'
+    ).body.find((n) => n.type === 'quote');
+    assert.strictEqual(open.file, 'tutorials/helloworld/chapter2/test.qml');
+
+    const whole = parseDoc('\\quotefile{code/main.cpp}\n').body.find((n) => n.type === 'quote');
+    assert.strictEqual(whole.file, 'code/main.cpp');
+
+    const snippet = parseDoc('\\snippet {code/main.cpp} tag\n').body.find(
+        (n) => n.type === 'quote'
+    );
+    assert.strictEqual(snippet.file, 'code/main.cpp');
+    assert.strictEqual(snippet.identifier, 'tag');
+});
+
 test('the quoting commands take an optional [language]', () => {
     // Since Qt 6.11. Without it, `[text]` was read as the file name.
     const snippet = parseDoc('\\snippet [text] code.cpp Some Id\n').body.find(
@@ -1438,6 +1682,22 @@ test('\\badcode does not absorb what follows, \\code does', () => {
     const merged = parseDoc('\\code\nx;\n\\endcode\n\\snippet a.cpp 0\n');
     assert.deepStrictEqual(merged.body.map((n) => n.type), ['codegroup']);
     assert.deepStrictEqual(merged.body[0].parts.map((p) => p.kind), ['text', 'quote']);
+});
+
+test('\\badcode renders as an ordinary listing, only never highlighted', () => {
+    // `Atom::CodeBad` is `plainCode()` inside the same `<pre>` as `Atom::Code`, with
+    // an extra `plain` class Qt's stylesheets do nothing with (htmlgenerator.cpp).
+    // The preview used to add an "avoid" badge and a red border of its own.
+    const source = 'class Foo { int i = 1; };\n';
+    const { html: bad } = render(`\\badcode\n${source}\\endcode\n`);
+    assert.ok(!/qdoc-code-label|avoid/.test(bad), bad);
+    assert.ok(!/hl-/.test(bad), bad);
+    assert.ok(bad.includes('class Foo { int i = 1; };'), bad);
+
+    // And the highlighting really does still work next door, so the assertion above
+    // cannot pass just because the highlighter stopped marking anything up.
+    const { html: good } = render(`\\code [cpp]\n${source}\\endcode\n`);
+    assert.ok(/hl-keyword/.test(good), good);
 });
 
 test('a gap inside a \\quotefromfile stays in step order', () => {
@@ -1966,6 +2226,43 @@ test('an image name may carry directory components', () => {
     assert.ok(findImageFile('sub/pic.png', [path.join(dir, 'images')]));
 });
 
+test('search roots are tried in QDoc order, not the order they were configured', () => {
+    // `FileResolver`'s constructor sorts its roots and dedupes them, and its
+    // documentation promises that "the order of search_directories does not affect
+    // the resolution of files": which copy of a shadowed name wins is decided by the
+    // paths. qtgui.qdocconf lists `../../widgets/doc/snippets` ahead of its own
+    // `snippets` and both hold a `code/src_gui_kernel_qapplication.cpp`, so reading
+    // them in configuration order reported a marker missing that the copy QDoc reads
+    // does have.
+    const dir = fixture({
+        'aaa/code/thing.cpp': '//! [0]\nfirst();\n//! [0]\n',
+        'zzz/code/thing.cpp': '//! [0]\nsecond();\n//! [0]\n//! [1]\nshadowed();\n//! [1]\n',
+    });
+    const shadowing = path.join(dir, 'aaa', 'code', 'thing.cpp');
+    const roots = [path.join(dir, 'zzz'), path.join(dir, 'aaa')];
+
+    // Either way round, and with a duplicate thrown in, the same root wins.
+    assert.strictEqual(findQuoteFile('code/thing.cpp', roots, new Map()), shadowing);
+    assert.strictEqual(findQuoteFile('code/thing.cpp', [...roots].reverse(), new Map()), shadowing);
+    assert.strictEqual(
+        findQuoteFile('code/thing.cpp', [...roots, roots[0]], new Map()),
+        shadowing
+    );
+
+    // So a marker only the shadowed copy carries is genuinely absent: the complaint
+    // is about the file QDoc would read, which is the whole point of the ordering.
+    const won = fs.readFileSync(shadowing, 'utf8');
+    assert.strictEqual(extractSnippet(won, '1', '//!'), null);
+    assert.ok(extractSnippet(won, '0', '//!').includes('first();'));
+
+    // Images shadow one another by the same rule; QDoc resolves both through one
+    // `FileResolver`.
+    const images = fixture({ 'aaa/pic.png': 'a', 'zzz/pic.png': 'z' });
+    const wins = path.join(images, 'aaa', 'pic.png');
+    assert.strictEqual(findImageFile('pic.png', [path.join(images, 'zzz'), path.join(images, 'aaa')]), wins);
+    assert.strictEqual(findImageFile('pic.png', [path.join(images, 'aaa'), path.join(images, 'zzz')]), wins);
+});
+
 test('a raw-HTML src is mapped back from the output directory to a source file', () => {
     // Everything a generated page names has been copied into `<outputdir>/images`
     // by the time the HTML is written, either from `imagedirs` or wholesale from
@@ -2051,6 +2348,35 @@ test('a See also list reads as English, with the Oxford comma', () => {
     assert.ok(render('\\sa L1, L2\n').html.includes('</a> and <a'), 'separator inside a link');
     // Nothing at all for an empty list.
     assert.strictEqual(seealso('\\sa\n'), null);
+});
+
+test('every \\sa in a comment feeds one list, printed after the body', () => {
+    // `parseAlso()` appends to the comment's single `m_alsoList` and
+    // `generateAlsoList()` prints it once the body is done, so `qendian.cpp`'s three
+    // `\sa` lines per function are one "See also" in the built documentation.
+    const paragraphs = (source) => render(source).html.match(/<p class="qdoc-seealso">/g) || [];
+    const text = (source) => {
+        const match = render(source).html.match(/<p class="qdoc-seealso">.*?<\/p>/s);
+        return match ? match[0].replace(/<[^>]*>/g, '') : null;
+    };
+
+    const three = '\\sa qFromLittleEndian()\n\\sa qToBigEndian()\n\\sa qToLittleEndian()\n';
+    assert.strictEqual(paragraphs(three).length, 1);
+    assert.strictEqual(
+        text(three),
+        'See also qFromLittleEndian(), qToBigEndian(), and qToLittleEndian().'
+    );
+
+    assert.strictEqual(text('\\sa A\n\\sa B\n'), 'See also A and B.');
+
+    // Written mid-comment, it still renders at the end.
+    const middle = render('\\sa A\n\nProse follows.\n').html;
+    assert.ok(middle.indexOf('Prose follows.') < middle.indexOf('qdoc-seealso'), middle);
+
+    // Deduped on the target as written, first occurrence winning — so `foo` beside
+    // `foo()` really is two entries, as `QSet<QString> used` leaves it.
+    assert.strictEqual(text('\\sa A\n\\sa A\n'), 'See also A.');
+    assert.strictEqual(text('\\sa foo\n\\sa foo()\n'), 'See also foo and foo().');
 });
 
 test('a section title renders its formatting but anchors on the plain text', () => {
@@ -2172,6 +2498,94 @@ test('a missing file behind a split quote is reported once', () => {
     assert.strictEqual(renderer.problems.length, 1, JSON.stringify(renderer.problems));
 });
 
+test('overloads documented together are checked against none of them', () => {
+    // qlatin1stringview documents six `lastIndexOf` overloads in one comment and
+    // names `str`, `l1`, `ch` and `from` between them; checking the first signature
+    // alone reported the rest. QDoc gives a comment with several topics a
+    // SharedCommentNode and skips this whole family of warnings for one
+    // (`!node->isSharingComment()`, generator.cpp).
+    const { renderer } = render(
+        '\\fn void f(int one)\n\\fn void f(int one, int two)\n\nTakes \\a one and \\a two.\n'
+    );
+    assert.deepStrictEqual(renderer.problems, []);
+
+    // One topic, and the name really is absent: still reported.
+    const single = render('\\fn void f(int one)\n\nTakes \\a other.\n');
+    assert.strictEqual(single.renderer.problems.length, 1);
+    assert.match(single.renderer.problems[0].message, /No such parameter 'other' in f\(\)/);
+});
+
+test('a signature QDoc reads as text names every parameter, capitals and all', () => {
+    // `Parameters::set()` takes the last blank-separated token of each parameter as
+    // its name whatever it looks like, and `\macro` and the QML method topics are
+    // set from text. Reading `Type` as a bare C++ type reported two of the three
+    // parameters qglobalstatic documents.
+    const macro = render(
+        '\\macro Q_GLOBAL_STATIC_WITH_ARGS(Type, variableName, Arguments)\n\n' +
+            'Of type \\a Type, named \\a variableName, built from \\a Arguments.\n'
+    );
+    assert.deepStrictEqual(macro.renderer.problems, []);
+
+    // The shape that actually misfired: one capitalized name beside a lowercase one,
+    // so the list was not empty and the "nothing recognised" guard did not save it.
+    const two = render('\\macro Q_DISABLE_COPY_X(Class, reason)\n\nDisables \\a Class.\n');
+    assert.deepStrictEqual(two.renderer.problems, []);
+
+    // The QML side of the same `Parameters::set()` path.
+    const qml = render('\\qmlmethod void Thing::set(Item)\n\nTakes \\a Item.\n');
+    assert.deepStrictEqual(qml.renderer.problems, []);
+
+    // Not exempt wholesale: a name no parameter carries is still reported.
+    const wrong = render('\\macro Q_FOO(Type)\n\nTakes \\a Other.\n');
+    assert.strictEqual(wrong.renderer.problems.length, 1);
+    assert.match(wrong.renderer.problems[0].message, /No such parameter 'Other' in Q_FOO\(\)/);
+
+    // A `\fn` keeps the C++ reading, where a lone token is a bare type naming
+    // nothing — but that is the end of what the signature can tell us. QDoc takes
+    // the real names off the header declaration, so an unnamed parameter here means
+    // "the name is somewhere we cannot see", not "there is no name". Reporting
+    // against half a list is what produced `No such parameter 'other' in
+    // QHttp1Configuration::operator=()`, so this shape now says nothing.
+    const signature = '(QString name, Type)\n\nTakes \\a name and \\a Type.\n';
+    assert.deepStrictEqual(render(`\\fn void f${signature}`).renderer.problems, []);
+    // The macro path is unaffected: its list comes from the text, so it is complete.
+    assert.deepStrictEqual(render(`\\macro Q_FOO${signature}`).renderer.problems, []);
+});
+
+test("an unnamed parameter's type is not read as its name", () => {
+    // QDoc builds `Parameters` from the header declaration and refuses to overwrite a
+    // name with an empty one (clangcodeparser.cpp), and `Parameters::getNames()`
+    // leaves an unnamed parameter out altogether. A `\fn` signature's own names are
+    // not authoritative, so none of these can be judged from the signature alone.
+    const cases = [
+        // The reported case. `qhttp1configuration.h` names it `other`, inside the
+        // QT_MOVE_ASSIGNMENT_OPERATOR_IMPL_VIA_PURE_SWAP macro.
+        '\\fn QHttp1Configuration &QHttp1Configuration::operator=(QHttp1Configuration &&)\n\n' +
+            'Move-assigns \\a other to this QHttp1Configuration.\n',
+        // Copy-assign, as the definition in the .cpp writes it.
+        '\\fn QHttp1Configuration &QHttp1Configuration::operator=(const QHttp1Configuration &)\n\n' +
+            'Copy-assigns \\a other to this QHttp1Configuration.\n',
+        // Both parameters unnamed, and `qreal` is lowercase — the shape the old
+        // capitalized-token rule let through. qmargins.h names them.
+        '\\fn QMargins operator/(const QMargins &, qreal)\n\n' +
+            'Divides \\a margins by \\a divisor.\n',
+        // A pointer, and an array, for the same reason.
+        '\\fn void f(const char *)\n\nTakes \\a text.\n',
+        '\\fn void f(int[])\n\nTakes \\a values.\n',
+    ];
+    for (const source of cases) {
+        assert.deepStrictEqual(render(source).renderer.problems, [], source);
+    }
+});
+
+test('a genuine parameter typo is still reported', () => {
+    // The rule keeps its teeth where the signature names everything: this is the
+    // shape that found `startDragDragTime` for `startDragTime` in qstylehints.cpp.
+    const { renderer } = render('\\fn void QFoo::setThing(int thing)\n\nSets \\a thnig.\n');
+    assert.strictEqual(renderer.problems.length, 1, JSON.stringify(renderer.problems));
+    assert.match(renderer.problems[0].message, /No such parameter 'thnig' in QFoo::setThing\(\)/);
+});
+
 test('rendering the same parsed document twice gives the same HTML', () => {
     // The segment cache belongs to the renderer, so it can never become state the
     // output depends on.
@@ -2217,11 +2631,132 @@ test('topic header is synthesized', () => {
     assert.ok(html.includes('qdoc-brief'), html);
 });
 
+test('a brief is checked for its full stop only where a build reads one', () => {
+    // `HtmlGenerator::generateBrief()` holds the warning and is reached only from the
+    // page generators — a class, QML type, page or collection. A `\fn`, `\property` or
+    // `\enum` goes through `generateDetailedMember()`, which never calls it. Checked
+    // against qdoc 6.12: a `\class` brief with no full stop warns, `\fn` briefs with
+    // none say nothing.
+    const complains = (source) =>
+        render(source).renderer.problems.filter((p) => p.rule === 'brief-punctuation').length;
+
+    assert.strictEqual(complains('\\class QFoo\n\\brief does things\n'), 1);
+    assert.strictEqual(complains('\\class QFoo\n\\brief Does things.\n'), 0);
+    assert.strictEqual(complains('\\qmltype Foo\n\\brief does things\n'), 1);
+    assert.strictEqual(complains('\\page x.html\n\\brief does things\n'), 1);
+
+    for (const topic of ['fn void f()', 'property QFoo::bar', 'enum QFoo::Baz', 'macro Q_FOO']) {
+        assert.strictEqual(complains(`\\${topic}\n\\brief does things\n`), 0, topic);
+    }
+
+    // The case that prompted this: `\deprecated`'s prose joins the brief's paragraph,
+    // in QDoc as much as here, so the brief really does end in "instead" — a build
+    // just never asks about a property's.
+    const property = render(
+        '\\property QStyleHints::keyboardAutoRepeatRate\n' +
+            '\\brief the rate at which presses are generated.\n' +
+            '\\deprecated [6.5] Use keyboardAutoRepeatRateF() instead\n'
+    );
+    assert.deepStrictEqual(
+        property.renderer.problems.filter((p) => p.rule === 'brief-punctuation'),
+        []
+    );
+});
+
+test('a deprecation note is expected to end like the sentence it is', () => {
+    // Nothing in a build says this — QDoc checks only a `\brief`, and only on the
+    // topics whose page prints one — so the rule is quiet by default and careful.
+    const notes = (source) =>
+        parseDoc(source).problems.filter((p) => p.rule === 'deprecated-punctuation');
+
+    assert.strictEqual(notes('\\deprecated [6.5] Use rateF() instead\n').length, 1);
+    assert.strictEqual(notes('\\deprecated [6.5] Use rateF() instead.\n').length, 0);
+    assert.strictEqual(notes('\\obsolete Use rateF() instead\n').length, 1);
+    assert.match(notes('\\obsolete Use rateF() instead\n')[0].message, /'\\obsolete' note/);
+
+    // Nothing to judge: no note at all, just the version.
+    assert.strictEqual(notes('\\deprecated [6.5]\n').length, 0);
+    assert.strictEqual(notes('\\deprecated\n').length, 0);
+
+    // A sentence carried onto the next line is left alone rather than guessed at.
+    assert.strictEqual(notes('\\deprecated [6.5] Use rateF()\ninstead.\n').length, 0);
+    // But a note followed by a blank line, another command or the end has plainly
+    // ended where it sits.
+    assert.strictEqual(notes('\\deprecated [6.5] Use rateF() instead\n\nProse.\n').length, 1);
+    assert.strictEqual(notes('\\deprecated [6.5] Use rateF() instead\n\\sa other()\n').length, 1);
+
+    // The prose still renders as body text, exactly as QDoc leaves it.
+    const { html } = render('\\fn void f()\n\\deprecated [6.5] Use g() instead\n');
+    assert.ok(html.includes('Use g() instead'), html);
+});
+
 test('badges reflect annotations', () => {
     const { html } = render('\\qmltype Foo\n\\inherits Item\n\\since 6.5\n\\readonly\n');
     assert.ok(html.includes('Since 6.5'), html);
     assert.ok(html.includes('Inherits Item'), html);
     assert.ok(html.includes('read-only'), html);
+});
+
+test("a deprecated member opens with QDoc's note, before its own prose", () => {
+    const { html } = render('\\fn void f()\n\\deprecated [6.5] Use g() instead.\n');
+    const note = 'This function is deprecated since 6.5. We strongly advise against using it in new code.';
+    assert.ok(html.includes(note), html);
+    assert.ok(html.indexOf(note) < html.indexOf('Use g() instead.'), html);
+    // A member's note is plain; only an aggregate's is bold.
+    assert.ok(!html.includes('<b>This function'), html);
+});
+
+test('a versionless \\deprecated and \\obsolete read the same', () => {
+    const note = 'This function is deprecated. We strongly advise against using it in new code.';
+    assert.ok(render('\\fn void f()\n\\deprecated\n').html.includes(note));
+    assert.ok(render('\\fn void f()\n\\obsolete\n').html.includes(note));
+});
+
+test('a deprecated \\property is called an enumeration, as typeString() has it', () => {
+    // Generator::typeString() gives NodeType::Property the QmlEnum arm, and the
+    // published documentation prints the result, so the preview does too.
+    const { html } = render(
+        '\\property QStyleHints::keyboardAutoRepeatRate\n' +
+            '\\brief The rate, in events per second.\n' +
+            '\\deprecated [6.5] Use keyboardAutoRepeatRateF() instead.\n'
+    );
+    const note = 'This enumeration is deprecated since 6.5.';
+    assert.ok(html.includes(note), html);
+    // Before the brief: generateStatus runs ahead of the member's body.
+    assert.ok(html.indexOf(note) < html.indexOf('The rate, in events per second'), html);
+});
+
+test("an aggregate's deprecation note is bold and follows the brief", () => {
+    const { html } = render(
+        '\\class QOAuth1\n\\brief Provides OAuth 1 authentication.\n\\deprecated [6.13]\n'
+    );
+    const note = '<b>This class is deprecated since 6.13. We strongly advise against using it in new code.</b>';
+    assert.ok(html.includes(note), html);
+    assert.ok(html.indexOf('Provides OAuth 1') < html.indexOf(note), html);
+
+    // Modules are PageNodes, not Aggregates, so theirs stays plain.
+    const module = render('\\module QtNetwork\n\\deprecated [6.5]\n').html;
+    assert.ok(module.includes('This module is deprecated since 6.5.'), module);
+    assert.ok(!module.includes('<b>This module'), module);
+});
+
+test("a QML member's note names the logical module, read from the type above", () => {
+    const renderer = new Renderer({
+        resolveImage: () => null,
+        exampleDirs: [],
+        showUnsupported: true,
+        showTopicHeaders: true,
+    });
+    renderer.renderBlock(parseDoc('\\qmltype Locale\n\\inqmlmodule QtQml\n'), 0);
+    const html = renderer.renderBlock(
+        parseDoc('\\qmlproperty string Locale::name\n\\deprecated [6.4]\n'),
+        1
+    );
+    assert.ok(html.includes('This property is deprecated since QtQml 6.4.'), html);
+
+    // A deprecated QML module names itself.
+    const own = render('\\qmlmodule Qt.labs.settings\n\\deprecated [6.5]\n').html;
+    assert.ok(own.includes('This module is deprecated since Qt.labs.settings 6.5.'), own);
 });
 
 test('text is escaped', () => {
@@ -2404,6 +2939,187 @@ test('every rule has a distinct id, a valid level and a title', () => {
     }
 });
 
+test('a link to self is only claimed where a build would resolve it to self', () => {
+    // QDoc compares node pointers after resolving the target
+    // (`generateAlsoList()`), so several shapes that read alike are not self at all.
+    const selfLinks = (source) =>
+        render(source).renderer.problems.filter((p) => p.rule === 'redundant-sa-self');
+
+    // Still reported: the bare case qdoc's own test data pins.
+    assert.strictEqual(selfLinks('\\fn void QFoo::f()\n\\sa f()\n').length, 1);
+    assert.strictEqual(selfLinks('\\fn void QFoo::f()\n\\sa QFoo::f\n').length, 1);
+
+    // A signature names one overload, which resolves to that overload's own node.
+    assert.deepStrictEqual(selfLinks('\\fn void QFoo::take(qint64)\n\\sa take(const QString &)\n'), []);
+    assert.deepStrictEqual(selfLinks('\\fn void QFoo::f()\n\\sa f(int)\n'), []);
+
+    // An `\overload` block documents a non-primary overload, so a bare target is the
+    // primary rather than this node.
+    assert.deepStrictEqual(selfLinks('\\fn void QFoo::f()\n\\overload\n\\sa f()\n'), []);
+
+    // A bare target inside a signature that takes parameters names the parameterless
+    // overload: `\sa verbosity()` under `QDebug::verbosity(int)` is the getter.
+    assert.deepStrictEqual(
+        selfLinks('\\fn QDebug &QDebug::verbosity(int verbosityLevel)\n\\sa verbosity()\n'),
+        []
+    );
+
+    // A property's accessor is a function and the property is not.
+    assert.deepStrictEqual(
+        selfLinks('\\property QGraphicsWidget::sizePolicy\n\\sa sizePolicy()\n'),
+        []
+    );
+
+    // A braced page title is looked up whole, as a name and then as a title, so it
+    // is never the type whose name happens to end it.
+    assert.deepStrictEqual(selfLinks('\\qmltype Pane\n\\sa {Customizing Pane}\n'), []);
+    assert.deepStrictEqual(
+        selfLinks(
+            '\\qmltype Button\n\\sa {Call a C++ function from QML when a Button is clicked}\n'
+        ),
+        []
+    );
+    // The type named on its own still is.
+    assert.strictEqual(selfLinks('\\qmltype Pane\n\\sa Pane\n').length, 1);
+
+    // The reported case: `\sa Int` is the `\typedef QFlags::Int`, not this operator.
+    assert.deepStrictEqual(
+        selfLinks(
+            '\\fn template <typename Enum> QFlags<Enum>::operator Int() const\n\\sa Int\n'
+        ),
+        []
+    );
+});
+
+test('the internal and unclaimed rule sets name rules that exist', () => {
+    const ids = new Set(RULES.map((r) => r.id));
+    for (const id of [...GENERATE_TIME_RULES, ...CONFIG_DERIVED_RULES]) {
+        assert.ok(ids.has(id), `${id} is not a rule`);
+    }
+    // The parse-time checks must stay out of the internal set: QDoc parses an
+    // internal comment and warns about its markup regardless of status.
+    for (const id of ['missing-snippet', 'quote-command', 'missing-alt-text', 'duplicate-target']) {
+        assert.ok(!GENERATE_TIME_RULES.has(id), id);
+    }
+});
+
+// ------------------------------------------------------- \internal scoping
+
+/** Parses a whole file the way the linter does, into `{block, doc}` pairs. */
+function parseFile(source) {
+    return extractDocBlocks(source, { wholeFileIsDoc: false }).map((block) => ({
+        block,
+        doc: parseDoc(block.text),
+    }));
+}
+
+test('a member of an \\internal class is internal, however it is documented', () => {
+    const parsed = parseFile(
+        [
+            '/*!',
+            '    \\class QFoo',
+            '    \\internal',
+            '*/',
+            '',
+            '/*!',
+            '    \\fn void QFoo::withTopic()',
+            '*/',
+            '',
+            '/*!',
+            '    Documented with no topic command at all.',
+            '*/',
+            'void QFoo::topicless(int a)',
+            '{',
+            '}',
+            '',
+            '/*!',
+            '    \\fn void QBar::elsewhere()',
+            '*/',
+        ].join('\n')
+    );
+    const index = internalScopeIndex(parsed);
+    assert.ok(index.has('QFoo'), [...index].join(','));
+
+    const internal = parsed.map(({ block, doc }) => isInternalScope(block, doc, index));
+    assert.deepStrictEqual(internal, [
+        true, // the class itself
+        true, // \fn QFoo::withTopic
+        true, // topicless, tied to QFoo by the declaration that follows
+        false, // QBar is a different class
+    ]);
+});
+
+test('an \\internal comment is internal even where its class is not', () => {
+    const parsed = parseFile('/*!\n    \\fn void QFoo::f()\n    \\internal\n*/\n');
+    assert.ok(isInternalScope(parsed[0].block, parsed[0].doc, internalScopeIndex(parsed)));
+});
+
+test('a member of an abstract internal type is not, as QDoc exempts it', () => {
+    // `Node::isInternal()` inherits the parent's status only when the parent is not
+    // abstract, which is what keeps QDoc's "Cannot link to property in internal
+    // type" warning reachable.
+    const parsed = parseFile(
+        [
+            '/*!',
+            '    \\qmltype Base',
+            '    \\qmlabstract',
+            '    \\internal',
+            '*/',
+            '',
+            '/*!',
+            '    \\qmlproperty int Base::value',
+            '*/',
+        ].join('\n')
+    );
+    const index = internalScopeIndex(parsed);
+    assert.ok(!index.has('Base'), [...index].join(','));
+    assert.ok(!isInternalScope(parsed[1].block, parsed[1].doc, index));
+    // The type's own comment still says \internal, so it is internal itself.
+    assert.ok(isInternalScope(parsed[0].block, parsed[0].doc, index));
+});
+
+test('a class named with a namespace is matched by its short form too', () => {
+    const parsed = parseFile(
+        [
+            '/*!',
+            '    \\class QtPrivate::Helper',
+            '    \\internal',
+            '*/',
+            '',
+            '/*!',
+            '    \\fn void Helper::run()',
+            '*/',
+        ].join('\n')
+    );
+    const index = internalScopeIndex(parsed);
+    assert.ok(isInternalScope(parsed[1].block, parsed[1].doc, index));
+});
+
+test('an internal namespace carries its whole tree, as a build does', () => {
+    // `isInternal()` looks at the immediate parent only, but the generator returns
+    // before recursing into an internal namespace, so nothing beneath it is built.
+    const parsed = parseFile(
+        [
+            '/*!',
+            '    \\namespace QtPrivate',
+            '    \\internal',
+            '*/',
+            '',
+            '/*!',
+            '    \\fn void QtPrivate::Helper::deep()',
+            '*/',
+        ].join('\n')
+    );
+    assert.ok(isInternalScope(parsed[1].block, parsed[1].doc, internalScopeIndex(parsed)));
+});
+
+test('nothing is internal when no comment says so', () => {
+    const parsed = parseFile('/*!\n    \\class QFoo\n    \\brief A class.\n*/\n');
+    const index = internalScopeIndex(parsed);
+    assert.strictEqual(index.size, 0);
+    assert.ok(!isInternalScope(parsed[0].block, parsed[0].doc, index));
+});
+
 test('an anchor outside a table cell is reported for \\target but not \\keyword', () => {
     const table = (command) =>
         [
@@ -2495,6 +3211,7 @@ test('every message the linter can emit maps to a real rule', () => {
         "Macro '\\gui' invoked with too few arguments (expected 1, got 0)",
         "Macro 'x' does not have a default definition",
         "'\\brief' statement does not end with a full stop.",
+        "'\\deprecated' note does not end with a full stop.",
         "No such parameter 'x' in f()",
         'Redundant link to self in \\sa command for f()',
         "This qdoc comment contains no topic command (for example '\\class').",
@@ -2710,6 +3427,67 @@ test('a QML property key drops its type', () => {
         'TableModel::rows',
         'rows',
     ]);
+});
+
+test('a target is reduced only as far as QDoc reduces one', () => {
+    // `findNodeForTarget()` looks the whole string up as a name and then as a page
+    // title; only `findFunctionNode()` chops anything off, and only a parameter list.
+    // A target has no return type, so the final-token rule must not run on it.
+    assert.strictEqual(targetName('Customizing Pane'), 'Customizing Pane');
+    assert.strictEqual(
+        targetName('Call a C++ function from QML when a Button is clicked'),
+        'Call a C++ function from QML when a Button is clicked'
+    );
+    assert.strictEqual(targetName('foo()'), 'foo');
+    assert.strictEqual(targetName('QString::at()'), 'QString::at');
+    assert.strictEqual(targetName('take(const QString &)'), 'take');
+    // Whitespace, but a real name rather than a title.
+    assert.strictEqual(targetName('operator Int'), 'operator Int');
+    assert.strictEqual(targetName('  spaced   out  '), 'spaced out');
+    assert.strictEqual(targetName(''), '');
+});
+
+test('a page title does not resolve to a member that shares its last word', () => {
+    const index = new AnchorIndex();
+    index.addAll(keysForTopic('qmltype', 'Pane'), 'm-pane');
+
+    // The reported case: this rendered as a live link to the type's own heading.
+    assert.strictEqual(index.lookup('Customizing Pane'), null);
+    // The type itself still resolves.
+    assert.strictEqual(index.lookup('Pane'), 'm-pane');
+
+    // A title registered on this page keeps resolving, through the exact-text branch.
+    index.addAll(['Customizing Pane'], 'sec-customizing');
+    assert.strictEqual(index.lookup('Customizing Pane'), 'sec-customizing');
+});
+
+test('a conversion operator keeps the type it converts to in its name', () => {
+    // QDoc names `QFlags<Enum>::operator Int() const` `operator Int`. Reading the
+    // final token instead made the block claim to document `Int`, so `\sa Int` — the
+    // `\typedef QFlags::Int` — looked like a link to self.
+    assert.strictEqual(
+        canonicalName('template <typename Enum> QFlags<Enum>::operator Int() const'),
+        'QFlags<Enum>::operator Int'
+    );
+    assert.deepStrictEqual(nameKeys(canonicalName('bool QFoo::operator bool() const')), [
+        'QFoo::operator bool',
+        'operator bool',
+    ]);
+    // The operators whose name holds no space are unchanged.
+    assert.strictEqual(canonicalName('QFlags &QFlags::operator=(const QFlags &)'), 'QFlags::operator=');
+    assert.strictEqual(canonicalName('QString::operator[](qsizetype)'), 'QString::operator[]');
+    assert.strictEqual(
+        canonicalName('QDataStream &operator<<(QDataStream &, const QString &)'),
+        'operator<<'
+    );
+});
+
+test('ownerKeys names the types a member is nested in, innermost first', () => {
+    assert.deepStrictEqual(ownerKeys('NS::Foo::bar'), ['NS::Foo', 'NS']);
+    assert.deepStrictEqual(ownerKeys('QString::size'), ['QString']);
+    // A member with no qualifier belongs to nothing.
+    assert.deepStrictEqual(ownerKeys('qMakeVersion'), []);
+    assert.deepStrictEqual(ownerKeys(''), []);
 });
 
 test('a grouped QML property answers to its leaf name', () => {
@@ -3230,6 +4008,14 @@ test('a self-including \\include stops instead of expanding forever', () => {
         resolveInclude: () => ({ text: '\\include self.qdocinc', path: '/x/self.qdocinc' }),
     });
     assert.ok(JSON.stringify(doc.body).includes('too many nested includes'));
+});
+
+test('a basename search reaches a file however deep it sits', () => {
+    // Qt keeps include fragments as deep as doc/src/qmllanguageref/modules/, and
+    // QDoc's own lookup has no depth cap — the budget is the ceiling, not depth.
+    const dir = fixture({ 'doc/src/qmllanguageref/modules/plugin.qdocinc': '// deep' });
+    const found = findQuoteFile('plugin.qdocinc', [dir], new Map());
+    assert.ok(found && found.endsWith('plugin.qdocinc'), String(found));
 });
 
 test('a failed basename search is remembered, and a hit is too', () => {

@@ -45,6 +45,20 @@ function canonicalName(text) {
     const paren = name.indexOf('(');
     if (paren !== -1) name = name.slice(0, paren).trim();
 
+    // A conversion operator's name includes the type it converts to, space and all:
+    // QDoc names `QFlags<Enum>::operator Int() const` `operator Int`, so the
+    // final-token rule below must not run on it — the last token is the type, not
+    // the name.
+    const operatorAt = name.search(/\boperator\b/);
+    if (operatorAt !== -1) {
+        const qualifier = name.slice(0, operatorAt);
+        const cut = qualifier.lastIndexOf('::');
+        // Keep the enclosing type, drop any return type or template preamble before
+        // it: `template <typename Enum> QFlags<Enum>::operator Int`.
+        const scope = cut === -1 ? '' : qualifier.slice(0, cut + 2).split(' ').pop();
+        return `${scope}${name.slice(operatorAt)}`.replace(/^[*&]+/, '').trim();
+    }
+
     // What remains may still carry a return type or template preamble; the name is
     // the final token.
     const parts = name.split(' ');
@@ -80,6 +94,50 @@ function nameKeys(canonical) {
         if (leaf) keys.push(leaf);
     }
     return keys;
+}
+
+/**
+ * The name a link or `\sa` target names, reduced only as far as QDoc reduces one.
+ *
+ * A target is not a declaration: it has no return type to shed, so
+ * `canonicalName`'s final-token rule must not run on it — `{Customizing Pane}`
+ * names a page, not the `Pane` type. `findNodeForTarget()` (qdocdatabase.cpp)
+ * looks the **whole** string up as a node name across the search order, then falls
+ * back to `findPageNodeByTitle()` — which is how a multi-word title finds its
+ * `\page`. The only reduction QDoc makes is chopping off a parameter list, in
+ * `findFunctionNode()`, so that is the only one made here.
+ */
+function targetName(text) {
+    const written = String(text || '').replace(/\s+/g, ' ').trim();
+    if (!written) return '';
+    // A signature still sheds its parameters; anything else stands as written.
+    return written.includes('(') ? canonicalName(written) : written;
+}
+
+/**
+ * The types a member is nested in, innermost first.
+ *
+ * The mirror image of `nameKeys`, which sheds *leading* qualifiers and throws the
+ * prefix away: this sheds trailing ones and keeps it, so `NS::Foo::bar` yields
+ * `['NS::Foo', 'NS']`. A member with no qualifier at all belongs to nothing and
+ * yields an empty list.
+ *
+ * Every ancestor is listed, not just the immediate one. QDoc's `isInternal()`
+ * consults only the immediate parent (node.cpp), but a class inside an internal
+ * namespace is itself filtered out before the generator recurses into it, so in
+ * terms of what a build produces the whole chain counts.
+ */
+function ownerKeys(canonical) {
+    if (!canonical) return [];
+    const owners = [];
+    let rest = String(canonical);
+    let cut = rest.lastIndexOf('::');
+    while (cut !== -1) {
+        rest = rest.slice(0, cut);
+        if (rest) owners.push(rest);
+        cut = rest.lastIndexOf('::');
+    }
+    return owners;
 }
 
 /**
@@ -136,7 +194,7 @@ class AnchorIndex {
         // Exact text first: this is what `\target` and section titles register.
         if (this.byKey.has(raw)) return this.byKey.get(raw);
 
-        const canonical = canonicalName(raw);
+        const canonical = targetName(raw);
         // A qualified target must never be reduced to a bare name. QDoc splits the
         // target on `::` and matches the whole path against each enclosing scope in
         // turn (`Tree::findNodeForTarget` → `matchPathAndTarget`); no step drops a
@@ -205,4 +263,13 @@ function resolveLinks(html, anchors) {
     return { html: output, resolved };
 }
 
-module.exports = { AnchorIndex, canonicalName, nameKeys, keysForTopic, resolveLinks, unescapeAttr };
+module.exports = {
+    AnchorIndex,
+    canonicalName,
+    targetName,
+    nameKeys,
+    ownerKeys,
+    keysForTopic,
+    resolveLinks,
+    unescapeAttr,
+};
