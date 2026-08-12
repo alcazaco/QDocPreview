@@ -1,5 +1,36 @@
 # Changelog
 
+## 1.0.0
+
+- **Significant linter improvements**. This release is devoted to linter
+  improvements, so the extension does not report false-positives.
+  The linter ignores `\internal` items. Introduced a new setting,
+  `qdocPreview.diagnostics.skipInternal`, on by default; turn it off to
+  lint internal documentation as strictly as public. Linter now
+  runs only against QDoc content included in .qdocconf files, that saves
+  quite a lot of time.
+
+  The extension's items in the Problems panel are now labelled `QDocLint`
+
+- **"Lint All QDoc Comments in Folder" now leaves its results in the Problems
+  panel.** The command reported how many files had problems and then the panel
+  was empty: it reads each file without opening it in an editor, and VS Code
+  disposes such files moments later, which the extension took as a closed
+  document and discarded the findings for. A folder lint's results now stay
+  until the file is edited, deleted or renamed.
+
+- Improved the search of included files.
+
+- Several render fixes:
+
+  - Several `\sa` commands in one comment now render as one
+    "See also" list. A `\sa` written mid-comment now also appears at the end,
+    where a build puts it. Entries keep their written order, and a target repeated
+    across two commands appears once.
+  - A deprecated note now renders the same way as QDoc does.
+  - `\badcode` renders as an ordinary code listing again.
+
+
 ## 0.9.7
 
 - **Opening a `.qdocconf` on its own now lints it** live as you type.

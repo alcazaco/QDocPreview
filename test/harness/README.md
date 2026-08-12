@@ -20,9 +20,10 @@ tools/node.sh test/harness/lint.js
 | `incremental.js` | An edit updates the preview by message, not by reassigning `webview.html` — which reloads the webview and throws the scroll position away. |
 | `lint.js` | The preview's inline markers, the status bar and the Problems panel all describe the same problems, on the same lines, at the levels the rules are set to. |
 | `corpus.js` | Renders every documentation comment in eight Qt modules: crashes, and how often each warning fires. **The test that decides whether a new lint rule is precise enough to keep.** |
+| `scan.js` | What the folder lint reads, before and after following the `.qdocconf` files, per repository, with the dropped files bucketed. **The measurement that says whether the selection is right rather than merely smaller.** |
 | `examples.js` | How many images in Qt's `\example` documentation the resolver finds, with and without the derived `<example>/doc/images` roots. |
 
-All five run anywhere, with no Qt checkout and nothing to configure. `document.js`
+All six run anywhere, with no Qt checkout and nothing to configure. `document.js`
 holds the shared pieces: the stub installer, a `TextDocument` over a real file,
 `qtRoot()`, and `settingsFor()`, which builds settings through the extension's own
 reader so a harness cannot test a configuration VS Code would never produce.

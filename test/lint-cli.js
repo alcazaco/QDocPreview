@@ -6,6 +6,8 @@
  *   node test/lint-cli.js <qdocconf> <file-or-dir>...
  *
  * Output is `file:line:col: severity: message`, so it pipes into the usual tools.
+ * `--lint-internal` turns off the `\internal` filter, which is how the effect of
+ * `qdocPreview.diagnostics.skipInternal` is measured over a checkout.
  */
 
 const fs = require('fs');
@@ -16,13 +18,26 @@ const { extractDocBlocks, documentKind } = require('../src/doc/comments');
 const { parseDoc } = require('../src/doc/parser');
 const { findQuoteFile, findImageFile, findExampleImageDirs } = require('../src/doc/quoter');
 const { Renderer } = require('../src/render/html');
+const { GENERATE_TIME_RULES, CONFIG_DERIVED_RULES, ruleForMessage } = require('../src/doc/rules');
+const { internalScopeIndex, isInternalScope } = require('../src/doc/scopes');
+const { configClaimsFile } = require('../src/config/confResolver');
 
 function lintFile(file, ctx) {
     const text = fs.readFileSync(file, 'utf8');
     const kind = documentKind(file, text);
     const blocks = extractDocBlocks(text, { wholeFileIsDoc: kind.wholeFileIsDoc });
     const out = [];
+    // The same two filters `diagnostics.js` applies; see the rule sets for why.
+    const claimed = configClaimsFile(ctx.config, file) >= 0;
+    const keep = (message, internal) => {
+        const id = ruleForMessage(message);
+        if (internal && ctx.skipInternal && GENERATE_TIME_RULES.has(id)) return false;
+        if (!claimed && CONFIG_DERIVED_RULES.has(id)) return false;
+        return true;
+    };
 
+    /** @type {Array<{block: object, doc: object}>} */
+    const parsed = [];
     for (const block of blocks) {
         let doc;
         try {
@@ -34,7 +49,12 @@ function lintFile(file, ctx) {
                 fragment: kind.fragment,
                 quoted: kind.quoted,
                 resolveInclude: (name) => {
-                    const found = findQuoteFile(name, [path.dirname(file), ...ctx.sourceDirs]);
+                    // `Config::getIncludeFilePath` searches sourcedirs and exampledirs.
+                    const found = findQuoteFile(name, [
+                        path.dirname(file),
+                        ...ctx.sourceDirs,
+                        ...ctx.exampleDirs,
+                    ]);
                     if (!found) return null;
                     try {
                         return { text: fs.readFileSync(found, 'utf8'), path: found };
@@ -47,9 +67,17 @@ function lintFile(file, ctx) {
             out.push({ line: block.line + 1, col: 1, severity: 'error', message: `parse failure: ${err.message}` });
             continue;
         }
+        parsed.push({ block, doc });
+    }
+
+    const internalScopes = internalScopeIndex(parsed);
+
+    for (const { block, doc } of parsed) {
+        const internal = isInternalScope(block, doc, internalScopes);
 
         for (const problem of doc.problems) {
             if (problem.synthetic) continue; // belongs to macro- or include-expanded text
+            if (!keep(problem.message, internal)) continue;
             const { line, col } = positionOf(text, block, problem.offset);
             out.push({ line, col, severity: problem.severity || 'warning', message: problem.message });
         }
@@ -71,6 +99,7 @@ function lintFile(file, ctx) {
             // A render failure is not worth a diagnostic of its own.
         }
         for (const problem of renderer.problems) {
+            if (!keep(problem.message, internal)) continue;
             const { line, col } = positionOf(text, block, problem.offset);
             out.push({ line, col, severity: problem.severity || 'warning', message: problem.message });
         }
@@ -128,6 +157,7 @@ function main(argv) {
         },
     });
     const ctx = {
+        config,
         macros: buildMacroTable(config, 'HTML'),
         defines: new Set(
             config.values('defines').flatMap((v) => v.split(/\s+/)).filter(Boolean).map((v) => v.split('=')[0])
@@ -142,6 +172,9 @@ function main(argv) {
             ...config.pathList('exampledirs'),
         ],
         reportMissingAltText: !process.argv.includes('--no-alt-text'),
+        // Mirrors `qdocPreview.diagnostics.skipInternal`, so the effect of the
+        // setting can be measured over a checkout.
+        skipInternal: !process.argv.includes('--lint-internal'),
     };
     // Config problems belong to the configuration file, and are printed first.
     for (const problem of config.problems) {

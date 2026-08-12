@@ -35,9 +35,13 @@ function installStub() {
  * `positionAt` counts newlines properly rather than returning the origin: the
  * linter's ranges come from it, so a lazy version silently reports everything on
  * line 1 and makes the harness useless for checking offsets.
+ *
+ * `contents` stands in for what the file holds, for an editor buffer that differs
+ * from the disk; every line- and offset-based part reads it rather than the file, as
+ * VS Code's would.
  */
-function openDocument(file) {
-    const text = fs.readFileSync(file, 'utf8');
+function openDocument(file, contents) {
+    const text = contents === undefined ? fs.readFileSync(file, 'utf8') : contents;
     const lines = text.split('\n');
     return {
         uri: stub.Uri.file(file),
@@ -61,6 +65,17 @@ function openDocument(file) {
             return new stub.Position(line, column);
         },
     };
+}
+
+/**
+ * The same document as an unsaved editor buffer holding `contents`.
+ *
+ * `lintConfig()` reads a dirty `.qdocconf` through the editor rather than from
+ * disk, which is the whole point of linting one as you type — and was the one path
+ * no harness covered.
+ */
+function dirtyDocument(file, contents) {
+    return { ...openDocument(file, contents), isDirty: true };
 }
 
 /**
@@ -171,6 +186,7 @@ module.exports = {
     stub,
     installStub,
     openDocument,
+    dirtyDocument,
     qtRoot,
     qtFixtures,
     qtInstallDocs,

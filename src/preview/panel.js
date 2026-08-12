@@ -322,9 +322,19 @@ ${rendered.body}
     buildStatusBar(confPath, context, shown, total, problems, kind = {}) {
         const parts = [];
         if (confPath) {
+            // No configuration declares this file, so the one in effect was picked by
+            // proximity. Its macros and tab width are the best guess available, but
+            // saying so matters: its snippet and image directories are another
+            // module's, and a build would not read this file at all.
+            const guessed = context.confClaimsFile === false;
+            const note = guessed
+                ? ' <span class="qdoc-status-note" title="No configuration lists this ' +
+                  'file; the nearest one supplies macros and tab width.">' +
+                  '(nearest match)</span>'
+                : '';
             parts.push(
                 `<span class="qdoc-status-item" title="${escapeAttr(confPath)}">` +
-                    `Config: <code>${escapeHtml(path.basename(confPath))}</code></span>`
+                    `Config: <code>${escapeHtml(path.basename(confPath))}</code>${note}</span>`
             );
             if (context.project) {
                 parts.push(`<span class="qdoc-status-item">Project: ${escapeHtml(context.project)}</span>`);
@@ -459,14 +469,19 @@ function resolveRawImageUri(src, searchDirs, extraImageFiles, webview) {
 }
 
 /**
- * Resolves `\include` against the document's own directory and `sourcedirs`.
+ * Resolves `\include` against the document's own directory, `sourcedirs` and
+ * `exampledirs` — the directories `Config::getIncludeFilePath` searches.
  *
  * The search has to recurse: Qt writes `\include qdir.cpp {section}` while
  * `sourcedirs` points at the module root, so the file sits several levels down.
  */
 function resolveIncludeFile(name, context, document) {
     const fs = require('fs');
-    const dirs = [path.dirname(document.fileName), ...(context.sourceDirs || [])];
+    const dirs = [
+        path.dirname(document.fileName),
+        ...(context.sourceDirs || []),
+        ...(context.exampleDirs || []),
+    ];
     const resolved = findQuoteFile(name, dirs, context.fileSearchCache);
     if (!resolved) return null;
     try {

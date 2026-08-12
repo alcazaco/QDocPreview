@@ -426,6 +426,18 @@ class Parser {
             let text;
             let skipMe = false;
 
+            // `[QML] {Popup::}{popupType}`: the bracket is `\l`'s genus or module
+            // qualifier (`LinkAtom::resolveSquareBracketParams`), and `\sa` takes
+            // the same links. QDoc's own `parseAlso()` reads the bracket as a
+            // target and warns "Missing comma" — the very warning Qt's global
+            // `spurious` exists to silence — so the accepted syntax, not the
+            // parser's stumble over it, is what is mirrored here.
+            let genus = '';
+            if (this.peek() === '[') {
+                genus = this.getBracketedArgument();
+                this.skipSpacesOnLine();
+            }
+
             if (this.peek() === '{') {
                 target = this.getArgument();
                 if (this.isLeftBraceAhead()) {
@@ -444,7 +456,7 @@ class Parser {
 
             if (!skipMe && target && !seen.has(target)) {
                 seen.add(target);
-                links.push({ target, text });
+                links.push(genus ? { target, text, genus } : { target, text });
             }
 
             this.skipSpacesOnLine();
@@ -1593,7 +1605,9 @@ class Parser {
             case 'quotefile': {
                 this.closePara();
                 const lang = this.readLanguageArgument(name, backslashAt);
-                const file = this.getRestOfLine();
+                // `getArgument()`, as `CMD_QUOTEFILE` has it: the name may be
+                // braced — `\quotefile{path}` — and the braces are not part of it.
+                const file = this.getArgument();
                 this.currentContainer.push({
                     type: 'quote',
                     mode: 'quotefile',
@@ -1609,7 +1623,9 @@ class Parser {
                 // `\print*` commands that follow inherit it — QDoc "remembers which
                 // code language it is quoting from" until a new file is read.
                 const lang = this.readLanguageArgument(name, backslashAt);
-                const file = this.getRestOfLine();
+                // `getArgument()`, as `CMD_QUOTEFROMFILE` has it: the name may be
+                // braced — `\quotefromfile{path}` — and the braces are not part of it.
+                const file = this.getArgument();
                 this.currentContainer.push({
                     type: 'quote',
                     mode: 'open',
@@ -2239,6 +2255,7 @@ class Parser {
         // brackets, as in `\deprecated [6.5]`.
         if (name === 'deprecated' || name === 'obsolete') {
             this.addMeta('deprecated', bracketed || '');
+            this.checkDeprecationNote(name);
             return;
         }
 
@@ -2248,6 +2265,43 @@ class Parser {
             return;
         }
         this.addMeta(name, arg || bracketed || '');
+    }
+
+    /**
+     * Reports a deprecation note that does not end in a full stop.
+     *
+     * The note is the prose after `\deprecated [version]`, which QDoc leaves as body
+     * text — it is a sentence, and Qt writes it as one, so it ends like one. QDoc
+     * itself checks nothing here: it only checks a `\brief`, and only on the topics
+     * whose page prints one, so nothing in a build ever says this.
+     *
+     * Nothing is consumed: the prose has to stay where it is to render as QDoc
+     * renders it. The note is only judged when it plainly ends on its own line —
+     * whatever comes next has to be a blank line, a command or the end of the
+     * comment. A sentence carried onto the following line is left alone rather than
+     * guessed at.
+     */
+    checkDeprecationNote(name) {
+        const start = this.pos;
+        let i = this.pos;
+        while (i < this.input.length && this.input[i] !== '\n') i++;
+        const note = this.input.slice(start, i).trim();
+        if (!note || /[.!?]$/.test(note)) return;
+
+        // What follows the line the note sits on.
+        let j = i;
+        while (j < this.input.length && /[ \t\r]/.test(this.input[j])) j++;
+        if (this.input[j] === '\n') j++;
+        while (j < this.input.length && /[ \t\r]/.test(this.input[j])) j++;
+        const continues = j < this.input.length && this.input[j] !== '\n' && this.input[j] !== '\\';
+        if (continues) return;
+
+        this.warn(
+            `'\\${name}' note does not end with a full stop.`,
+            'info',
+            start,
+            'deprecated-punctuation'
+        );
     }
 
     addMeta(name, value) {

@@ -42,6 +42,8 @@ module.exports = {
     onDidChangeTextDocument: () => ({dispose(){}}),
     onDidOpenTextDocument: () => ({dispose(){}}),
     onDidCloseTextDocument: () => ({dispose(){}}),
+    onDidDeleteFiles: () => ({dispose(){}}),
+    onDidRenameFiles: () => ({dispose(){}}),
     onDidChangeConfiguration: () => ({dispose(){}}),
     openTextDocument: async () => ({}),
   },

@@ -57,6 +57,10 @@ body {
     color: var(--vscode-editorWarning-foreground, #cca700);
 }
 
+.qdoc-status-note {
+    opacity: 0.75;
+}
+
 .qdoc-status-detail {
     flex-basis: 100%;
 }
@@ -291,20 +295,10 @@ code {
     font-size: inherit;
 }
 
-.qdoc-badcode {
-    border-color: var(--vscode-editorError-foreground, #f14c4c);
-}
-
-.qdoc-code-label {
-    position: absolute;
-    top: 0;
-    right: 0;
-    padding: 0.05em 0.5em;
-    font-size: 0.72em;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-    color: var(--vscode-editorError-foreground, #f14c4c);
-}
+/* `\badcode` carries `.qdoc-badcode` and no styling of its own, as QDoc's own
+   `plain` class carries none in Qt's stylesheets: a build shows a bad-code block
+   as an ordinary listing whose text is simply never highlighted. Left as a hook
+   for anyone who wants to mark them out. */
 
 .qdoc-code-source {
     font-size: 0.75em;

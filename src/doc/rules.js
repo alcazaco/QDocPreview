@@ -91,7 +91,16 @@ const RULES = [
         level: 'info',
         title:
             'A \\brief that does not end with a full stop. QDoc reports this as a warning and ' +
-            'appends one; it is very common in Qt, so it starts quieter here',
+            'appends one; it is very common in Qt, so it starts quieter here. Only checked on ' +
+            'the topics whose page prints a brief, which is all QDoc looks at',
+    },
+    {
+        id: 'deprecated-punctuation',
+        level: 'info',
+        title:
+            'A \\deprecated or \\obsolete note that does not end with a full stop. The note is ' +
+            'a sentence, so it ends like one — but QDoc does not check this, so it is quiet by ' +
+            'default and reported only where the note plainly ends on its own line',
     },
     {
         id: 'missing-topic-command',
@@ -176,6 +185,58 @@ const RULES = [
 const BY_ID = new Map(RULES.map((r) => [r.id, r]));
 
 /**
+ * The rules whose QDoc counterpart is emitted while *generating* output.
+ *
+ * This is the set that cannot fire for anything marked `\internal`.
+ * `Generator::generateDocumentation()` returns as soon as it meets a node with a
+ * non-null url — which `Node::setStatus` gives every internal node — and it does so
+ * before recursing into children, so neither an internal class nor any of its
+ * members ever reaches `generateBody()`.
+ *
+ * Which side of the line a rule falls on is decided by where QDoc emits its
+ * counterpart, not by where this project happens to check it:
+ *
+ *   brief-punctuation       htmlgenerator.cpp, generateBrief()
+ *   no-such-parameter       generator.cpp, generateBody()
+ *   missing-image           htmlgenerator.cpp, generateAtom() — the file is resolved here
+ *   redundant-sa-self       models the `Can't link to` family, htmlgenerator.cpp
+ *   deprecated-punctuation  no QDoc counterpart; the note it checks is the sentence
+ *                           generateStatus() prints, which is generated output too
+ *
+ * Everything QDoc reports from `DocParser` or the quoter is parse-time, still fires
+ * for internal documentation, and stays out of this set.
+ */
+const GENERATE_TIME_RULES = new Set([
+    'brief-punctuation',
+    'no-such-parameter',
+    'missing-image',
+    'redundant-sa-self',
+    'deprecated-punctuation',
+]);
+
+/**
+ * The rules whose verdict comes out of the configuration's directories.
+ *
+ * Meaningless for a file no configuration claims. QDoc only reads the files a
+ * configuration declares through `sourcedirs`, `headerdirs`, `sources` or `headers`;
+ * anything else is never parsed, so no warning about it can exist. The preview still
+ * has to show *something* for such a file, and the nearest configuration by layout is
+ * the best guess for macros and tab width — but its `imagedirs` and `exampledirs`
+ * belong to a different module, and judging one module's snippets against another's
+ * search path invents problems (`qqnxwindow.cpp`: no qdocconf in Qt documents the
+ * QNX plugin).
+ *
+ * `code-language` is not here: without a configuration `codelanguages` is empty and
+ * the check is already inert.
+ */
+const CONFIG_DERIVED_RULES = new Set([
+    'missing-image',
+    'missing-snippet',
+    'quote-command',
+    'missing-include',
+]);
+
+/**
  * Which rule a message belongs to, matched on its wording.
  *
  * Kept in one place rather than threaded through every call site: the checks are
@@ -196,6 +257,8 @@ const MESSAGE_RULES = [
     [/^'\\sa' has no link targets/, 'sa-empty'],
     [/^Duplicate \w+ name/, 'duplicate-target'],
     [/^Macro .*(too few arguments|does not have a default definition)/, 'macro-arguments'],
+    // Before the `\brief` pattern below, which would otherwise swallow it.
+    [/note does not end with a full stop/, 'deprecated-punctuation'],
     [/does not end with a full stop/, 'brief-punctuation'],
     [/^No such (template )?parameter/, 'no-such-parameter'],
     [/^Redundant link to self/, 'redundant-sa-self'],
@@ -288,4 +351,14 @@ class Rules {
     }
 }
 
-module.exports = { RULES, LEVELS, BY_ID, SEVERITY_ORDER, MESSAGE_RULES, Rules, ruleForMessage };
+module.exports = {
+    RULES,
+    LEVELS,
+    BY_ID,
+    SEVERITY_ORDER,
+    MESSAGE_RULES,
+    GENERATE_TIME_RULES,
+    CONFIG_DERIVED_RULES,
+    Rules,
+    ruleForMessage,
+};

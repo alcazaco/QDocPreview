@@ -34,9 +34,27 @@ const { parseDoc } = require('./doc/parser');
 const { Renderer } = require('./render/html');
 const { findQuoteFile, findImageFile } = require('./doc/quoter');
 const { TOPIC_COMMANDS, isSuppressedWarning } = require('./doc/commands');
-const { Rules, ruleForMessage } = require('./doc/rules');
+const {
+    Rules,
+    ruleForMessage,
+    GENERATE_TIME_RULES,
+    CONFIG_DERIVED_RULES,
+} = require('./doc/rules');
+const { internalScopeIndex, isInternalScope } = require('./doc/scopes');
 
-const SOURCE = 'qdoc';
+/**
+ * What the Problems panel shows each item as, `QDocLint(unknown-command)`.
+ *
+ * Deliberately not `qdoc`, and not the `qdoc` language id it would otherwise
+ * match: the panel's filter matches a diagnostic's source *and* its file name, so
+ * `qdoc` brought back every `.qdoc` file with a problem from anything else and
+ * there was no way to see this extension's own items on their own.
+ */
+const SOURCE = 'QDocLint';
+
+/** Owner-key prefixes for `configProblems`. */
+const CONF_OWNER = 'conf:';
+const SRC_OWNER = 'src:';
 
 const SEVERITY = {
     error: vscode.DiagnosticSeverity.Error,
@@ -97,7 +115,12 @@ class QDocLinter {
          * open in the editor. The same file can have both: a configuration stays
          * reported while a page it governs is open, even after the configuration
          * itself is closed.
-         * @type {Map<string, Map<string, {uri: any, diagnostics: vscode.Diagnostic[]}>>}
+         *
+         * `ownsUri` is the configuration's own Uri string for a `conf:` owner, and
+         * null for a `src:` one. `flushConfigProblems()` uses it to let the open
+         * configuration speak for itself.
+         * @type {Map<string, {byUri: Map<string, {uri: any, diagnostics: vscode.Diagnostic[]}>,
+         *                     ownsUri: string|null}>}
          */
         this.configProblems = new Map();
         /**
@@ -107,6 +130,19 @@ class QDocLinter {
          * @type {Map<string, any>}
          */
         this.configUris = new Map();
+        /**
+         * URIs whose diagnostics outlive the document they came from, keyed by
+         * `uri.toString()`.
+         *
+         * A folder-wide lint reads each file with `openTextDocument()` and never
+         * shows it. VS Code disposes a document nothing holds a reference to and
+         * fires `onDidCloseTextDocument` for it — its documentation is explicit that
+         * the event fires for documents never shown in an editor — so `clear()` used
+         * to delete every result the scan had just published. What a scan finds is a
+         * fact about a file on disk, not about an editor being open.
+         * @type {Set<string>}
+         */
+        this.retained = new Set();
     }
 
     /**
@@ -148,15 +184,22 @@ class QDocLinter {
             byUri.get(key).diagnostics.push(diagnostic);
         }
 
-        this.configProblems.set(owner, byUri);
+        // Which file this owner is entitled to speak for, recorded here rather than
+        // read back out of `byUri`: an edit that fixed *every* problem leaves that map
+        // empty, and an empty map is exactly the case that has to override the copy a
+        // page published before the edit.
+        const ownsUri = owner.startsWith(CONF_OWNER)
+            ? vscode.Uri.file(confPath).toString()
+            : null;
+        this.configProblems.set(owner, { byUri, ownsUri });
         this.flushConfigProblems();
     }
 
     /** The owner key for a document's own configuration problems. */
     static ownerFor(document) {
         return path.extname(document.fileName).toLowerCase() === '.qdocconf'
-            ? `conf:${document.uri.fsPath}`
-            : `src:${document.uri.toString()}`;
+            ? `${CONF_OWNER}${document.uri.fsPath}`
+            : `${SRC_OWNER}${document.uri.toString()}`;
     }
 
     /**
@@ -167,12 +210,23 @@ class QDocLinter {
      * The first occurrence wins, severity included — per-resource rule settings
      * could differ, but one entry per problem beats two copies at slightly
      * different levels.
+     *
+     * A configuration open in the editor is the authority on itself, so a page's
+     * copy of its problems is dropped rather than merged. The two are computed from
+     * different text: `lintConfig()` reads the editor's buffer, a page's lint reads
+     * the file from disk through the parse cache. Merging them republished the
+     * problem the user had just commented out — the page's copy predates the edit,
+     * and nothing re-lints a page when a configuration changes.
      */
     flushConfigProblems() {
         const union = new Map();
         const seen = new Map();
-        for (const byUri of this.configProblems.values()) {
+        const spokenFor = new Set(
+            [...this.configProblems.values()].map((owner) => owner.ownsUri).filter(Boolean)
+        );
+        for (const { byUri, ownsUri } of this.configProblems.values()) {
             for (const [key, entry] of byUri) {
+                if (!ownsUri && spokenFor.has(key)) continue;
                 if (!union.has(key)) {
                     union.set(key, { uri: entry.uri, diagnostics: [] });
                     seen.set(key, new Set());
@@ -231,6 +285,33 @@ class QDocLinter {
             ...parsed.missingPaths(['imagedirs', 'exampledirs', 'sourcedirs', 'headerdirs']),
         ];
         this.publishConfigProblems(owner, confPath, problems, rules, parsed.spuriousPattern());
+        await this.relintDependents(confPath, settings);
+    }
+
+    /**
+     * Re-lints the open pages this configuration governs.
+     *
+     * Each of them published this configuration's problems as they stood when the
+     * page was last linted, and nothing else refreshes that: the change listener
+     * lints the document that changed, and `ConfIndex` watches for configurations
+     * appearing and disappearing, not for their contents. Without this, fixing a
+     * problem and closing the configuration brings the fix undone — the page's copy
+     * is still holding what was there before.
+     *
+     * Only pages already carrying a copy are worth revisiting, and only those whose
+     * configuration actually read the edited file. For an unsaved edit their parses
+     * come from the cache untouched, which is why this can run on every keystroke's
+     * debounced lint.
+     */
+    async relintDependents(confPath, settings) {
+        for (const document of vscode.workspace.textDocuments || []) {
+            if (!document.uri || document.uri.scheme !== 'file') continue;
+            if (path.extname(document.fileName).toLowerCase() === '.qdocconf') continue;
+            if (!this.configProblems.has(QDocLinter.ownerFor(document))) continue;
+            const conf = this.resolver.associatedConf(document.uri.fsPath);
+            if (!conf || !this.resolver.dependsOn(conf, confPath)) continue;
+            await this.lint(document, settings);
+        }
     }
 
     /** Debounced lint, for use while typing. */
@@ -257,10 +338,53 @@ class QDocLinter {
      * delete a configuration's Uri, or an owner that still holds it would go quiet.
      */
     clear(document) {
+        // A scan's findings stay, and so does the configuration they were read
+        // through: the scanned page is often the only thing reporting it.
+        if (this.retained.has(document.uri.toString())) return;
         this.configProblems.delete(QDocLinter.ownerFor(document));
         this.flushConfigProblems();
         if (this.configUris.has(document.uri.toString())) return;
         this.collection.delete(document.uri);
+    }
+
+    /**
+     * Lints `document` as part of a folder-wide scan and returns how many problems
+     * it published, so the caller can count files without reading the collection
+     * back out. What it reports survives the document being disposed; see
+     * `retained`.
+     */
+    async lintForScan(document, settings) {
+        await this.lint(document, settings);
+        this.retained.add(document.uri.toString());
+        return (this.collection.get(document.uri) || []).length;
+    }
+
+    /**
+     * Drops everything reported about `uri`, retained or not.
+     *
+     * For a file that has been deleted or renamed: nothing else would take a
+     * retained entry away, and a problem in a file that no longer exists is worse
+     * than no problem at all.
+     */
+    forget(uri) {
+        this.retained.delete(uri.toString());
+        this.configProblems.delete(`${SRC_OWNER}${uri.toString()}`);
+        this.configProblems.delete(`${CONF_OWNER}${uri.fsPath}`);
+        this.flushConfigProblems();
+        this.collection.delete(uri);
+    }
+
+    /**
+     * Drops what earlier folder scans published.
+     *
+     * A scan's findings are deliberately kept past the documents they were read from
+     * (see `retained`), which means a later, narrower scan would otherwise leave the
+     * earlier one's results standing — including for files it has since decided a
+     * build never reads.
+     */
+    forgetScanned() {
+        // `forget` mutates `retained`, so snapshot the keys before clearing.
+        for (const key of [...this.retained]) this.forget(vscode.Uri.parse(key));
     }
 
     /**
@@ -286,6 +410,7 @@ class QDocLinter {
             return;
         }
         const rules = rulesFor(config);
+        const skipInternal = config.get('diagnostics.skipInternal') !== false;
 
         const resolved = settings || {
             qtInstallDocs: config.get('qtInstallDocs') || '',
@@ -312,8 +437,11 @@ class QDocLinter {
 
         /** @type {vscode.Diagnostic[]} */
         const diagnostics = [];
-        /** Adds a problem at the level its rule is configured for. */
-        const add = (block, problem) => {
+        /**
+         * Adds a problem at the level its rule is configured for.
+         * @param {boolean} internal whether a build treats this comment as internal
+         */
+        const add = (block, problem, internal = false) => {
             const marked = {
                 ...problem,
                 suppressed: isSuppressedWarning(problem.message, context.spurious),
@@ -321,11 +449,21 @@ class QDocLinter {
             // Text pulled in by a macro or `\include` is governed by its own rule,
             // since it is not what the author wrote in this file.
             const id = marked.synthetic ? 'expanded-text' : marked.rule;
+            // A build generates nothing for an internal entity, so its generate-time
+            // checks never run. Its markup is still parsed, and still warned about.
+            if (internal && skipInternal && GENERATE_TIME_RULES.has(id)) return;
+            // No configuration declares this file, so a build never reads it and the
+            // search paths these rules consult are another module's.
+            if (context.confClaimsFile === false && CONFIG_DERIVED_RULES.has(id)) return;
             const resolved = rules.resolve({ ...marked, rule: id });
             if (!resolved) return;
             diagnostics.push(this.makeDiagnostic(document, block, marked, resolved));
         };
 
+        // Parsed up front, because whether a comment is internal can depend on a
+        // later one: `\internal` may sit on a class documented below its members.
+        /** @type {Array<{block: object, doc: object|null}>} */
+        const parsed = [];
         for (const block of blocks) {
             let doc;
             try {
@@ -337,9 +475,15 @@ class QDocLinter {
                     fragment: kind.fragment,
                     quoted: kind.quoted,
                     resolveInclude: (name) => {
+                        // `Config::getIncludeFilePath` searches sourcedirs and
+                        // exampledirs, so both are searched here.
                         const found = findQuoteFile(
                             name,
-                            [path.dirname(document.fileName), ...(context.sourceDirs || [])],
+                            [
+                                path.dirname(document.fileName),
+                                ...(context.sourceDirs || []),
+                                ...(context.exampleDirs || []),
+                            ],
                             context.fileSearchCache
                         );
                         if (!found) return null;
@@ -360,8 +504,28 @@ class QDocLinter {
                 );
                 continue;
             }
+            parsed.push({ block, doc });
+        }
 
-            for (const problem of doc.problems) add(block, problem);
+        const internalScopes = skipInternal ? internalScopeIndex(parsed) : new Set();
+
+        // One renderer for the whole file, as the preview has it: rendering carries
+        // state from one comment to the next (`lastQmlModule`), and `problems`
+        // accumulates, so each block reads its own slice.
+        const renderer = new Renderer({
+            resolveImage: (src) => findImageFile(src, context.imageSearchDirs) && 'ok',
+            exampleDirs: context.exampleDirs,
+            fileSearchCache: context.fileSearchCache,
+            showUnsupported: false,
+            showTopicHeaders: false,
+            altTextDisplay: 'caption',
+            reportMissingAltText: rules.enabled('missing-alt-text'),
+        });
+
+        for (const [index, { block, doc }] of parsed.entries()) {
+            const internal = skipInternal && isInternalScope(block, doc, internalScopes);
+
+            for (const problem of doc.problems) add(block, problem, internal);
 
             // Only PureDocParser warns about this, and it handles `.qdoc` files.
             // In a C++ source the comment attaches to the next declaration, so a
@@ -369,30 +533,28 @@ class QDocLinter {
             // `.qdocinc`, which is a fragment of somebody else's topic.
             if (kind.wholeFileIsDoc && !kind.fragment && !doc.topics.length && hasBodyContent(doc)) {
                 const known = [...TOPIC_COMMANDS].slice(0, 2).join("', '\\");
-                add(block, {
-                    message: `This qdoc comment contains no topic command (for example '\\${known}').`,
-                    rule: 'missing-topic-command',
-                    severity: 'info',
-                    offset: 0,
-                });
+                add(
+                    block,
+                    {
+                        message: `This qdoc comment contains no topic command (for example '\\${known}').`,
+                        rule: 'missing-topic-command',
+                        severity: 'info',
+                        offset: 0,
+                    },
+                    internal
+                );
             }
 
             // Rendering is what resolves files, so it doubles as the file check.
-            const renderer = new Renderer({
-                resolveImage: (src) => findImageFile(src, context.imageSearchDirs) && 'ok',
-                exampleDirs: context.exampleDirs,
-                fileSearchCache: context.fileSearchCache,
-                showUnsupported: false,
-                showTopicHeaders: false,
-                altTextDisplay: 'caption',
-                reportMissingAltText: rules.enabled('missing-alt-text'),
-            });
+            const alreadyReported = renderer.problems.length;
             try {
-                renderer.renderBlock(doc, 0);
+                renderer.renderBlock(doc, index);
             } catch {
                 // A render failure is not worth a diagnostic of its own.
             }
-            for (const problem of renderer.problems) add(block, problem);
+            for (const problem of renderer.problems.slice(alreadyReported)) {
+                add(block, problem, internal);
+            }
         }
 
         this.collection.set(document.uri, diagnostics);
