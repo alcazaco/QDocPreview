@@ -2,7 +2,7 @@
   "name": "qdocpreview",
   "displayName": "QDocPreview",
   "description": "Live preview for QDoc documentation in .qdoc files and QDoc comments in C++/QML sources.",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "publisher": "AlexeiCazacov",
   "author": "Alexei Cazacov",
   "license": "BSD-2-Clause",

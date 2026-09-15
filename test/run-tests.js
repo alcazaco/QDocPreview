@@ -2632,20 +2632,31 @@ test('topic header is synthesized', () => {
 });
 
 test('a brief is checked for its full stop only where a build reads one', () => {
-    // `HtmlGenerator::generateBrief()` holds the warning and is reached only from the
-    // page generators — a class, QML type, page or collection. A `\fn`, `\property` or
-    // `\enum` goes through `generateDetailedMember()`, which never calls it. Checked
-    // against qdoc 6.12: a `\class` brief with no full stop warns, `\fn` briefs with
-    // none say nothing.
+    // `HtmlGenerator::generateBrief()` holds the warning, and its call sites decide
+    // the set: the C++ aggregates, QML types, example pages, C++ modules and
+    // concepts. A `\page` brief is only printed for an example (`pn->isExample()`),
+    // and a collection's only for `isModule() || isConcept()` — so `\page`, `\group`
+    // and `\qmlmodule` briefs are never checked. Verified against qdoc 6.12 and
+    // 6.13-dev: a stopless `\page` and `\group` brief build silently, while a
+    // `\class` brief with no full stop warns.
     const complains = (source) =>
         render(source).renderer.problems.filter((p) => p.rule === 'brief-punctuation').length;
 
     assert.strictEqual(complains('\\class QFoo\n\\brief does things\n'), 1);
     assert.strictEqual(complains('\\class QFoo\n\\brief Does things.\n'), 0);
     assert.strictEqual(complains('\\qmltype Foo\n\\brief does things\n'), 1);
-    assert.strictEqual(complains('\\page x.html\n\\brief does things\n'), 1);
+    assert.strictEqual(complains('\\example demo/app\n\\brief does things\n'), 1);
+    assert.strictEqual(complains('\\module QtFoo\n\\brief does things\n'), 1);
 
-    for (const topic of ['fn void f()', 'property QFoo::bar', 'enum QFoo::Baz', 'macro Q_FOO']) {
+    for (const topic of [
+        'fn void f()',
+        'property QFoo::bar',
+        'enum QFoo::Baz',
+        'macro Q_FOO',
+        'page x.html',
+        'group things',
+        'qmlmodule QtFoo',
+    ]) {
         assert.strictEqual(complains(`\\${topic}\n\\brief does things\n`), 0, topic);
     }
 
@@ -3120,6 +3131,47 @@ test('nothing is internal when no comment says so', () => {
     assert.ok(!isInternalScope(parsed[0].block, parsed[0].doc, index));
 });
 
+test('a duplicate target warns per comment, as DocParser has it', () => {
+    // `DocParser::insertTarget` and `insertKeyword` share one `m_targetMap`, and a
+    // DocParser is constructed per comment (doc.cpp) — verified against qdoc 6.12
+    // and 6.13-dev: the same \target in two comments of one file builds silently,
+    // the same \target twice in one comment warns once.
+    const doc = parseDoc('\\page x.html\n\\target dup\n\n\\target dup\n\nText.\n');
+    const duplicates = doc.problems.filter((p) => p.rule === 'duplicate-target');
+    assert.strictEqual(duplicates.length, 1, JSON.stringify(doc.problems));
+    assert.strictEqual(duplicates[0].message, "Duplicate target name 'dup'.");
+    // Points back at the first registration, so the diagnostic can say where.
+    assert.strictEqual(typeof duplicates[0].relatedOffset, 'number');
+    assert.ok(duplicates[0].relatedOffset < duplicates[0].offset);
+
+    // The duplicate registers no anchor (`insertTarget` returns before appendAtom).
+    const anchors = [];
+    const walk = (nodes) => {
+        for (const node of nodes || []) {
+            if (node.type === 'anchor') anchors.push(node);
+            if (node.children) walk(node.children);
+        }
+    };
+    walk(doc.body);
+    assert.strictEqual(anchors.filter((a) => a.name === 'dup').length, 1);
+
+    // `\keyword` shares the map and names itself in the message.
+    const mixed = parseDoc('\\page x.html\n\\target dup\n\n\\keyword dup\n');
+    assert.match(
+        mixed.problems.filter((p) => p.rule === 'duplicate-target')[0].message,
+        /^Duplicate keyword name 'dup'\./
+    );
+
+    // Two comments never collide — the renderer keeps no cross-comment record.
+    const renderer = new Renderer({ resolveImage: () => null, exampleDirs: [] });
+    renderer.renderBlock(parseDoc('\\page a.html\n\\target shared\n'), 0);
+    renderer.renderBlock(parseDoc('\\page b.html\n\\target shared\n'), 1);
+    assert.deepStrictEqual(
+        renderer.problems.filter((p) => p.rule === 'duplicate-target'),
+        []
+    );
+});
+
 test('an anchor outside a table cell is reported for \\target but not \\keyword', () => {
     const table = (command) =>
         [
@@ -3207,7 +3259,8 @@ test('every message the linter can emit maps to a real rule', () => {
         "Missing comma in '\\sa'",
         "A trailing '.' is not needed in '\\sa'",
         "'\\sa' has no link targets",
-        "Duplicate target name 'x'. The previous occurrence is here: line 1",
+        "Duplicate target name 'x'.",
+        "Duplicate keyword name 'x'.",
         "Macro '\\gui' invoked with too few arguments (expected 1, got 0)",
         "Macro 'x' does not have a default definition",
         "'\\brief' statement does not end with a full stop.",

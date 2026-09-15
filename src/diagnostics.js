@@ -564,6 +564,12 @@ class QDocLinter {
         const range = this.rangeForOffset(document, block, problem.offset);
         const notes = [];
         if (problem.synthetic) notes.push('in text pulled in by a macro or \\include');
+        // `duplicate-target` points back at the first registration of the name, the
+        // way QDoc's "The previous occurrence is here" does.
+        if (typeof problem.relatedOffset === 'number') {
+            const previous = this.rangeForOffset(document, block, problem.relatedOffset);
+            notes.push(`the previous occurrence is on line ${previous.start.line + 1}`);
+        }
         // Say when the build itself would stay quiet, so the reader knows this will
         // not fail their documentation run.
         if (resolved.suppressed) notes.push('silenced by spurious in the .qdocconf');

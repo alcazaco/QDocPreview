@@ -79,7 +79,12 @@ function lintFile(file, ctx) {
             if (problem.synthetic) continue; // belongs to macro- or include-expanded text
             if (!keep(problem.message, internal)) continue;
             const { line, col } = positionOf(text, block, problem.offset);
-            out.push({ line, col, severity: problem.severity || 'warning', message: problem.message });
+            let message = problem.message;
+            if (typeof problem.relatedOffset === 'number') {
+                const previous = positionOf(text, block, problem.relatedOffset);
+                message += ` The previous occurrence is here: line ${previous.line}`;
+            }
+            out.push({ line, col, severity: problem.severity || 'warning', message });
         }
 
         // Rendering is what resolves files, so it doubles as the check for broken

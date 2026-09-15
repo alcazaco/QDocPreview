@@ -71,8 +71,6 @@ class Renderer {
         this.documentedParameters = new Set();
         /** Where each of those names appeared. */
         this.parameterOffsets = new Map();
-        /** `\target` and `\keyword` names seen across the whole page. */
-        this.seenTargets = new Map();
         /**
          * Segments of each quote session met so far, so a `\quotefromfile` split
          * across several listings reads and walks its file once.
@@ -1009,7 +1007,6 @@ class Renderer {
                 return this.image(node);
 
             case 'anchor':
-                this.noteTarget(node);
                 this.anchors.add(node.name, node.id);
                 this.anchors.add(node.id, node.id);
                 return `<span class="qdoc-anchor" id="${escapeAttr(node.id)}"></span>`;
@@ -1070,21 +1067,6 @@ class Renderer {
         );
     }
 
-    /**
-     * Records a link target, reporting a name used twice on the page. A repeat makes
-     * one of them unreachable, so QDoc warns; the parser only sees a single comment,
-     * which is why this lives here.
-     */
-    noteTarget(node) {
-        if (!node.name) return;
-        if (this.seenTargets.has(node.name)) {
-            this.report(`Duplicate target name '${node.name}'. The previous occurrence is here: ` +
-                    `line ${this.seenTargets.get(node.name) + 1}`, node.offset, 'warning');
-            return;
-        }
-        this.seenTargets.set(node.name, this.currentBlockLine || 0);
-    }
-
     uniqueId(base) {
         let id = base || 'section';
         let n = 2;
@@ -1110,13 +1092,15 @@ function plainText(nodes) {
 /**
  * Topics whose `\brief` a build ever reads, and so whose full stop it checks.
  *
- * The warning lives in `HtmlGenerator::generateBrief()`, which is reached only from
- * `generateCppReferencePage()`, `generateProxyPage()`, `generateQmlTypePage()`,
- * `generatePageNode()`, `generateCollectionNode()` and the nested-class arm of a
- * member loop — pages that print a brief of their own. A `\fn`, `\property` or
- * `\enum` goes through `generateDetailedMember()` instead, which never calls it, so
- * their briefs are never checked however they end. Verified against qdoc 6.12: a
- * `\class` brief with no full stop warns, two `\fn` briefs with none stay silent.
+ * The warning lives in `HtmlGenerator::generateBrief()`, and the call sites decide
+ * the set: `generateCppReferencePage()` (the C++ aggregates),
+ * `generateQmlTypePage()`, `generatePageNode()` **only when `pn->isExample()`**
+ * (htmlgenerator.cpp:1596), and `generateCollectionNode()` only for
+ * `isModule() || isConcept()` — where `isModule()` is `NodeType::Module` alone
+ * (node.h). So a `\page`, `\group` or `\qmlmodule` brief is never checked, however
+ * it ends — verified against both qdoc 6.12 and 6.13-dev: a stopless `\page` and
+ * `\group` brief build silently. A `\fn`, `\property` or `\enum` goes through
+ * `generateDetailedMember()`, which never calls `generateBrief()` either.
  *
  * That is what made `\brief …\n\deprecated [6.5] Use rateF() instead` look wrong.
  * QDoc turns the space after `\deprecated`'s version into a newline
@@ -1131,11 +1115,8 @@ const BRIEF_CHECKED_TOPICS = new Set([
     'namespace',
     'headerfile',
     'concept',
-    'page',
     'example',
-    'group',
     'module',
-    'qmlmodule',
     'qmltype',
     'qmlsingletontype',
     'qmluncreatabletype',

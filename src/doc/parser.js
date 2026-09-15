@@ -115,6 +115,14 @@ class Parser {
         this.title = null;
         this.subtitle = null;
         this.problems = [];
+        /**
+         * Every `\target` and `\keyword` name this comment registered, by original
+         * offset. One map for both commands, as `DocParser::insertTarget` and
+         * `insertKeyword` share `m_targetMap` — and per comment, as QDoc's is: a
+         * `DocParser` is constructed per `Doc` (doc.cpp), so the same name in two
+         * comments of one file is not a duplicate to a build.
+         */
+        this.targetMap = new Map();
 
         this.blocks = [];
         this.containers = [this.blocks];
@@ -175,8 +183,9 @@ class Parser {
      * @param {'error'|'warning'|'info'} [severity]
      * @param {number} [at] buffer offset, defaults to the cursor
      */
-    warn(message, severity = 'warning', at = this.pos, rule) {
+    warn(message, severity = 'warning', at = this.pos, rule, extra = undefined) {
         this.problems.push({
+            ...extra,
             message,
             severity,
             rule: rule || ruleForMessage(message),
@@ -1516,8 +1525,6 @@ class Parser {
                     });
                     return true;
                 }
-                // Duplicates are detected by the renderer, which sees every comment in
-                // the file rather than just this one.
                 // Inside a table the anchor has to sit in a cell, or it is dropped.
                 // QDoc checks this for `\target` only — `case CMD_KEYWORD` in
                 // docparser.cpp does no such test — and Qt relies on that: qtqml's
@@ -1536,6 +1543,21 @@ class Parser {
                         { at: backslashAt, text: `\\${name} ${target}` }
                     );
                 }
+                // A name registered before warns and appends no atom
+                // (`DocParser::insertTarget` returns early), so the duplicate is not
+                // an anchor either. `relatedOffset` lets the diagnostic name the line
+                // of the first occurrence.
+                if (this.targetMap.has(target)) {
+                    this.warn(
+                        `Duplicate ${name} name '${target}'.`,
+                        'warning',
+                        backslashAt,
+                        'duplicate-target',
+                        { relatedOffset: this.targetMap.get(target) }
+                    );
+                    return true;
+                }
+                this.targetMap.set(target, this.toOriginalOffset(backslashAt));
                 this.appendInline({ type: 'anchor', name: target, id: slugify(target) });
                 return true;
             }

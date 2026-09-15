@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.0.1
+
+- **A `\page`, `\group` or `\qmlmodule` brief is no longer checked for its full
+  stop.** A build prints — and checks — a brief only for the C++ aggregates, QML
+  types, example pages, C++ modules and concepts; a plain page's brief is never
+  examined, however it ends. Verified against qdoc 6.12 and 6.13-dev.
+
+- **A `\target` repeated in another comment is no longer a duplicate.** QDoc's
+  duplicate check lives in its comment parser, one map per comment, so the same
+  name in two comments of one file builds silently — which is how
+  `linux.qdoc` includes the same `.qdocinc` on two pages. A name repeated
+  *within* one comment still warns, once, and the message now points at the
+  real line of the first occurrence instead of "line 1".
+
 ## 1.0.0
 
 - **Significant linter improvements**. This release is devoted to linter
