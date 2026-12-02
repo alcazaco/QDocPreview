@@ -152,11 +152,14 @@ class Renderer {
      * (`htmlgenerator.cpp`). Only `.` satisfies it, so a brief ending in `!` or `?`
      * is reported too — which is what the build does.
      *
-     * Only for the topics whose brief a build actually looks at; see
-     * `BRIEF_CHECKED_TOPICS`.
+     * Checked on every brief, deliberately going beyond the build: QDoc only
+     * warns where it prints one (`generateBrief()`'s callers — the C++
+     * aggregates, QML types, example pages, C++ modules and concepts), so a
+     * `\page` or `\fn` brief cannot fail CI. But a brief is a sentence wherever
+     * it appears, which is why this is a house-style rule at `info` rather than
+     * a mirror of the build.
      */
     checkBrief(doc) {
-        if (!(doc.topics || []).some((topic) => BRIEF_CHECKED_TOPICS.has(topic.command))) return;
         const text = plainText(doc.brief);
         if (!text || text.endsWith('.')) return;
         this.report("'\\brief' statement does not end with a full stop.", doc.briefOffset, 'warning');
@@ -1088,41 +1091,6 @@ function plainText(nodes) {
     }
     return out.trim();
 }
-
-/**
- * Topics whose `\brief` a build ever reads, and so whose full stop it checks.
- *
- * The warning lives in `HtmlGenerator::generateBrief()`, and the call sites decide
- * the set: `generateCppReferencePage()` (the C++ aggregates),
- * `generateQmlTypePage()`, `generatePageNode()` **only when `pn->isExample()`**
- * (htmlgenerator.cpp:1596), and `generateCollectionNode()` only for
- * `isModule() || isConcept()` — where `isModule()` is `NodeType::Module` alone
- * (node.h). So a `\page`, `\group` or `\qmlmodule` brief is never checked, however
- * it ends — verified against both qdoc 6.12 and 6.13-dev: a stopless `\page` and
- * `\group` brief build silently. A `\fn`, `\property` or `\enum` goes through
- * `generateDetailedMember()`, which never calls `generateBrief()` either.
- *
- * That is what made `\brief …\n\deprecated [6.5] Use rateF() instead` look wrong.
- * QDoc turns the space after `\deprecated`'s version into a newline
- * (docparser.cpp) and a lone newline does not end a paragraph, so the note joins
- * the brief — in QDoc's model too, as its rendered output shows. The brief really
- * does end in "instead"; a build just never asks about a property's.
- */
-const BRIEF_CHECKED_TOPICS = new Set([
-    'class',
-    'struct',
-    'union',
-    'namespace',
-    'headerfile',
-    'concept',
-    'example',
-    'module',
-    'qmltype',
-    'qmlsingletontype',
-    'qmluncreatabletype',
-    'qmlvaluetype',
-    'qmlbasictype',
-]);
 
 /**
  * What a deprecation note calls each kind of thing, from `Generator::typeString()`

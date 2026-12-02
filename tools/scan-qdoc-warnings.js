@@ -35,6 +35,41 @@ function normalize(message) {
 }
 
 /**
+ * The index just past the literal or comment that starts at `i`, or `i` itself when
+ * nothing starts there. Parentheses inside these never count towards balance:
+ * `generator.cpp` has a message containing an unclosed "(hint: ...", which, counted,
+ * swallowed the rest of the file into one bogus message.
+ */
+function skipLiteral(text, i) {
+    const c = text[i];
+    if (c === '"') {
+        // Raw string: R"delim( ... )delim"
+        const raw = /^R"([^()\\\s]{0,16})\(/.exec(text.slice(Math.max(0, i - 1), i + 20));
+        if (raw && text[i - 1] === 'R') {
+            const close = text.indexOf(`)${raw[1]}"`, i);
+            return close < 0 ? text.length : close + raw[1].length + 2;
+        }
+        let j = i + 1;
+        while (j < text.length && text[j] !== '"') j += text[j] === '\\' ? 2 : 1;
+        return j + 1;
+    }
+    if (c === "'") {
+        // A character literal: 'x', '\n', '\''. Anything else is a digit separator.
+        const char = /^'(?:[^'\\\n]|\\.)'/.exec(text.slice(i, i + 4));
+        return char ? i + char[0].length : i;
+    }
+    if (c === '/' && text[i + 1] === '/') {
+        const eol = text.indexOf('\n', i);
+        return eol < 0 ? text.length : eol;
+    }
+    if (c === '/' && text[i + 1] === '*') {
+        const close = text.indexOf('*/', i + 2);
+        return close < 0 ? text.length : close + 2;
+    }
+    return i;
+}
+
+/**
  * Pulls the message out of a diagnostic call, following the argument list across
  * lines until the parentheses balance.
  */
@@ -42,6 +77,11 @@ function messageAt(text, openParenIndex) {
     let depth = 0;
     let end = text.length;
     for (let i = openParenIndex; i < text.length; i++) {
+        const skipped = skipLiteral(text, i);
+        if (skipped > i) {
+            i = skipped - 1;
+            continue;
+        }
         if (text[i] === '(') depth++;
         else if (text[i] === ')') {
             depth--;
@@ -51,7 +91,14 @@ function messageAt(text, openParenIndex) {
             }
         }
     }
-    const argument = text.slice(openParenIndex + 1, end);
+    // A raw string's text lies between its `delim(` and `)delim`; rewrite it as an
+    // ordinary literal so the extraction below does not keep the brackets.
+    const argument = text
+        .slice(openParenIndex + 1, end)
+        .replace(
+            /R"([^()\\\s]{0,16})\(([\s\S]*?)\)\1"/g,
+            (_, delim, body) => `"${body.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
+        );
     // Concatenated string literals form one message.
     const parts = [...argument.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((m) => m[1]);
     if (parts.length) {

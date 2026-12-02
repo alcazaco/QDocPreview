@@ -63,10 +63,18 @@ const FLAT_KEYS = new Set([
     'outputprefixes',
     'outputsuffixes',
     'parsecppcomments',
+    // Publication keys of the template pipeline: OutputSelection::resolve()
+    // (outputconfiguration.cpp:370-397) and OutputConfiguration::resolve() (:721-722).
+    // That resolver and templatepackage.cpp are defined and unit-tested, but no QDoc
+    // main() calls them yet (checked on dev and 6.12, Dec 2026), so a stock build
+    // ignores these keys today. Accepted now so the linter does not call them
+    // unknown the day the resolver is wired in.
+    'pipeline',
     'preliminary',
     'productname',
     'project',
     'projectroot',
+    'publicationlayout', // see 'pipeline'; also read as <Format>.publicationlayout
     'qhp', // bare bool: helpprojectwriter.cpp:459 warns when true without qhp.projects
     'quotinginformation',
     'redirectdocumentationtodevnull',
@@ -101,10 +109,17 @@ const FLAT_KEYS = new Set([
     'outputencoding',
 ]);
 
-/** Subkeys any output format accepts (generator.cpp:2045-2090, config.cpp:596-597). */
+/**
+ * Subkeys any output format accepts (generator.cpp:2045-2090, config.cpp:596-597).
+ * `extension` and `publicationlayout` are read for every format by the template
+ * pipeline's resolver (outputconfiguration.cpp:465, :721) — not yet called from a
+ * QDoc main(); see 'pipeline'.
+ */
 const FORMAT_SUBKEYS = [
+    'extension',
     'nosubdirs',
     'outputsubdir',
+    'publicationlayout',
     'quotinginformation',
     'stylesheets',
     'scripts',
@@ -166,6 +181,9 @@ const EXACT_DOTTED_KEYS = new Set([
     'logwarnings.disablecliargs',
     'warninglimit.enabled',
     'preliminary.description',
+    // Read under this literal name whether or not a format called `template` is
+    // configured (templatepackage.cpp:501); see 'pipeline'.
+    'template.package',
     'Cpp.ignoretokens',
     'Cpp.ignoredirectives',
     'qhp.projects',

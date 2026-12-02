@@ -24,6 +24,7 @@ const {
     compileNameFilter,
 } = require('../src/config/docFiles');
 const { nearestName } = require('../src/config/confVars');
+const { scan: scanQDocWarnings } = require('../tools/scan-qdoc-warnings');
 const { buildMacroTable, numParams } = require('../src/doc/macros');
 const {
     extractDocBlocks,
@@ -639,6 +640,83 @@ test('a family key whose middle segment was never declared is reported', () => {
             ['config-unknown-variable', 5],
         ]
     );
+});
+
+test('the template pipeline publication keys are known', () => {
+    // outputconfiguration.cpp:370-397,465,721 and templatepackage.cpp:501. Nothing in
+    // a QDoc main() calls that resolver yet, but the keys are its public contract.
+    const c = configLint({
+        'p.qdocconf': [
+            'project = X',
+            'outputformats = HTML template',
+            'pipeline = template',
+            'publicationlayout = permodule',
+            'HTML.publicationlayout = flat',
+            'HTML.extension = html',
+            'template.publicationlayout = flat',
+            'template.package = mypkg',
+            '',
+        ].join('\n'),
+    });
+    assert.deepStrictEqual(c.problems, []);
+
+    // template.package is read under that literal name, configured format or not.
+    const bare = configLint({ 'p.qdocconf': 'project = X\ntemplate.package = mypkg\n' });
+    assert.deepStrictEqual(bare.problems, []);
+});
+
+test('the publication keys do not open the checks to typos or unknown formats', () => {
+    const c = configLint({
+        'p.qdocconf': [
+            'project = X',
+            'pipline = template',
+            'Foo.publicationlayout = flat',
+            'template.packge = mypkg',
+            '',
+        ].join('\n'),
+    });
+    assert.deepStrictEqual(
+        c.problems.map((p) => [p.rule, p.line, p.message]),
+        [
+            [
+                'config-unknown-variable',
+                2,
+                "Unknown configuration variable 'pipline'. Maybe you meant 'pipeline'?",
+            ],
+            ['config-unknown-variable', 3, "Unknown configuration variable 'Foo.publicationlayout'"],
+            [
+                'config-unknown-variable',
+                4,
+                "Unknown configuration variable 'template.packge'" +
+                    ". Maybe you meant 'template.package'?",
+            ],
+        ]
+    );
+});
+
+test('the warning scanner is not thrown by parentheses inside literals', () => {
+    // generator.cpp raises "Undocumented return value (hint: ..." with its "(" never
+    // closed; counted as code, that swallowed every message up to the next ")".
+    const dir = fixture({
+        'a.cpp': [
+            'void f() {',
+            '    loc.warning(QStringLiteral("Undocumented return value "',
+            '                               "(hint: use \'return\' or \'returns\' in the text"));',
+            '    other.warning("Second message: %1"_L1.arg(x));',
+            '    third.warning(QString(u\'(\') + "Char literal ( paren");',
+            '    a.warning(R"(Raw ( one)"_L1);',
+            '    b.warning("After raw");',
+            '}',
+            '',
+        ].join('\n'),
+    });
+    const messages = scanQDocWarnings(dir).map((e) => e.message);
+    assert.strictEqual(messages.length, 5);
+    assert.ok(messages.includes("Undocumented return value (hint: use 'return' or 'returns' in the text"));
+    assert.ok(messages.includes('Second message: %1'));
+    assert.ok(messages.includes('Char literal ( paren'));
+    assert.ok(messages.includes('Raw ( one'), messages.join(' | '));
+    assert.ok(messages.includes('After raw'));
 });
 
 test('manifestmeta filters may come from an included file', () => {
@@ -2631,24 +2709,21 @@ test('topic header is synthesized', () => {
     assert.ok(html.includes('qdoc-brief'), html);
 });
 
-test('a brief is checked for its full stop only where a build reads one', () => {
-    // `HtmlGenerator::generateBrief()` holds the warning, and its call sites decide
-    // the set: the C++ aggregates, QML types, example pages, C++ modules and
-    // concepts. A `\page` brief is only printed for an example (`pn->isExample()`),
-    // and a collection's only for `isModule() || isConcept()` — so `\page`, `\group`
-    // and `\qmlmodule` briefs are never checked. Verified against qdoc 6.12 and
-    // 6.13-dev: a stopless `\page` and `\group` brief build silently, while a
-    // `\class` brief with no full stop warns.
+test('every brief is checked for its full stop, as a style rule', () => {
+    // Deliberately stricter than a build: QDoc warns only where it prints a brief
+    // (the C++ aggregates, QML types, examples, C++ modules and concepts), so a
+    // `\page` or `\fn` brief cannot fail CI — but a brief is a sentence wherever
+    // it appears, and the rule stays at `info` for exactly that reason.
     const complains = (source) =>
         render(source).renderer.problems.filter((p) => p.rule === 'brief-punctuation').length;
 
-    assert.strictEqual(complains('\\class QFoo\n\\brief does things\n'), 1);
     assert.strictEqual(complains('\\class QFoo\n\\brief Does things.\n'), 0);
-    assert.strictEqual(complains('\\qmltype Foo\n\\brief does things\n'), 1);
-    assert.strictEqual(complains('\\example demo/app\n\\brief does things\n'), 1);
-    assert.strictEqual(complains('\\module QtFoo\n\\brief does things\n'), 1);
 
     for (const topic of [
+        'class QFoo',
+        'qmltype Foo',
+        'example demo/app',
+        'module QtFoo',
         'fn void f()',
         'property QFoo::bar',
         'enum QFoo::Baz',
@@ -2657,20 +2732,21 @@ test('a brief is checked for its full stop only where a build reads one', () => 
         'group things',
         'qmlmodule QtFoo',
     ]) {
-        assert.strictEqual(complains(`\\${topic}\n\\brief does things\n`), 0, topic);
+        assert.strictEqual(complains(`\\${topic}\n\\brief does things\n`), 1, topic);
     }
 
-    // The case that prompted this: `\deprecated`'s prose joins the brief's paragraph,
-    // in QDoc as much as here, so the brief really does end in "instead" — a build
-    // just never asks about a property's.
+    // `\deprecated`'s prose joins the brief's paragraph — in QDoc's model too, as
+    // its rendered output shows — so this brief really does end in "instead". Both
+    // this rule and `deprecated-punctuation` fire, and one full stop on the note
+    // satisfies the pair.
     const property = render(
         '\\property QStyleHints::keyboardAutoRepeatRate\n' +
             '\\brief the rate at which presses are generated.\n' +
             '\\deprecated [6.5] Use keyboardAutoRepeatRateF() instead\n'
     );
-    assert.deepStrictEqual(
-        property.renderer.problems.filter((p) => p.rule === 'brief-punctuation'),
-        []
+    assert.strictEqual(
+        property.renderer.problems.filter((p) => p.rule === 'brief-punctuation').length,
+        1
     );
 });
 

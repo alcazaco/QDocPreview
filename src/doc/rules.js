@@ -90,9 +90,10 @@ const RULES = [
         id: 'brief-punctuation',
         level: 'info',
         title:
-            'A \\brief that does not end with a full stop. QDoc reports this as a warning and ' +
-            'appends one; it is very common in Qt, so it starts quieter here. Only checked on ' +
-            'the topics whose page prints a brief, which is all QDoc looks at',
+            'A \\brief that does not end with a full stop. Checked on every brief as a style ' +
+            'rule: a build itself only warns where it prints one (classes, QML types, examples, ' +
+            'C++ modules and concepts), so the rest cannot fail CI — but a brief is a sentence ' +
+            'wherever it appears',
     },
     {
         id: 'deprecated-punctuation',

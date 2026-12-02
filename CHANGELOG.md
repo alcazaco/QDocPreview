@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+- **Every `\brief` is checked for its full stop again — now as a style rule.**
+  1.0.1 narrowed the check to the briefs a build prints; that let stopless
+  briefs on pages, groups, functions and properties pass. A brief is a
+  sentence wherever it appears, so the check is back on all of them. The rule
+  stays at `info`, because a build itself only warns for the briefs it prints
+  — the rest cannot fail CI.
+
+- **The template pipeline's publication keys are no longer reported as
+  unknown.** `pipeline`, `publicationlayout`, `<Format>.publicationlayout`,
+  `<Format>.extension` and `template.package` are the settings of QDoc's new
+  publication resolver. The 6.12 branch and dev contain it — no release yet — but
+  no build calls it, so a stock `qdoc` still ignores these keys; the linter now
+  accepts them in advance. A misspelling such as `pipline` is still caught, with a suggestion.
+
 ## 1.0.1
 
 - **A `\page`, `\group` or `\qmlmodule` brief is no longer checked for its full
